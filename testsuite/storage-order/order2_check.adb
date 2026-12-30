@@ -15,15 +15,26 @@ procedure Order2_Check is
 
    Hex : constant String := "0123456789abcdef";
 
-   procedure Dump (Name : String; A : Address; Bits : Natural) is
+   --  Gap has the bits of the first byte that no component covers, whose
+   --  value is arbitrary: they are printed as 0.
+
+   procedure Dump
+     (Name : String; A : Address; Bits : Natural; Gap : Storage_Element := 0)
+   is
       Len : constant Storage_Offset := Storage_Offset ((Bits + 7) / 8);
       Mem : Storage_Array (1 .. Len);
       for Mem'Address use A;
       pragma Import (Ada, Mem);
    begin
       Put (Name & " :");
-      for B of Mem loop
-         Put (' ' & Hex (Natural (B) / 16 + 1) & Hex (Natural (B) mod 16 + 1));
+      for J in Mem'Range loop
+         declare
+            B : constant Storage_Element :=
+              (if J = 1 then Mem (J) and not Gap else Mem (J));
+         begin
+            Put (' ' & Hex (Natural (B) / 16 + 1)
+                 & Hex (Natural (B) mod 16 + 1));
+         end;
       end loop;
       New_Line;
    end Dump;
@@ -102,7 +113,7 @@ begin
                       F => U24 (Ident (16#FEDCBA#)));
    begin
       Dump ("W.A", W'Address, 24);
-      Dump ("W tail", W'Address + 7, 128);
+      Dump ("W tail", W'Address + 7, 128, Gap => 16#F0#);
       Val ("W.A", Long_Long_Integer (W.A));
       Val ("W.B", Long_Long_Integer (W.B));
       Val ("W.C", Long_Long_Integer (W.C));
@@ -117,7 +128,7 @@ begin
       W.E := not W.E;
       W.F := W.F - 16#10000#;
       Dump ("W.A", W'Address, 24);
-      Dump ("W tail", W'Address + 7, 128);
+      Dump ("W tail", W'Address + 7, 128, Gap => 16#F0#);
       Val ("W.C", Long_Long_Integer (W.C));
       Val ("W.D lo", Long_Long_Integer (W.D mod 2**32));
    end;
