@@ -22,7 +22,9 @@ Two crates make GNAT-LLVM usable from Alire:
   dereferenced) into `out/gnat_llvm-<ver>-<arch>-<os>.tar.gz`, write the
   platform's manifest `[origin]` block, and generate an index in
   `out/index` (with a `file://` URL unless `URL_BASE` is set).
-  `LLVM_PREFIX=...` also bundles clang, lld and llvm-ar; `WASI_SYSROOT=...`
+  `LLVM_PREFIX=...` also bundles clang, lld, llvm-ar and
+  the tools for embedded images (llvm-objcopy, -objdump, -nm, -size,
+  -readobj); `WASI_SYSROOT=...`
   and `WASI_BUILTINS=...` bundle wasi-libc (wasm32-wasip1) and its
   compiler-rt builtins for linking WASI programs.
 - `make-manifest.sh` - merge the template and one origin block per
@@ -142,7 +144,7 @@ paths of your directories. Releases come from `release.yml` only.
    Alire's `gnat_native` / `gprbuild`; glibc 2.35 baseline, so the
    toolchain runs wherever Alire's own GNAT does).
 2. `build-llvm.sh`: LLVM 21 + clang + lld, static, with the X86, AArch64,
-   WebAssembly, ARM, RISC-V, AVR and MSP430 backends on both hosts, no
+   WebAssembly, ARM, RISC-V, AVR, MSP430 and Xtensa backends on both hosts, no
    zlib/zstd/libxml2/terminfo; cached between runs.
 3. `build-toolchain.sh sources compiler wasm`: GCC 16.1.0 + local patches,
    llvm-bindings, adawebpack and bb-runtimes; the Production compiler
