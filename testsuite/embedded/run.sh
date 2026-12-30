@@ -2,6 +2,7 @@
 #  Code generation for embedded targets, without running anything:
 #    - every access to a device register is one load or store of 32 bits
 #    - the switches for the instruction set reach the back end
+#    - Long_Float has the attributes of the type that it is
 #
 #  Environment:
 #    GNAT_LLVM     directory with llvm-gcc (default: ../../llvm-interface/bin)
@@ -84,4 +85,8 @@ compiles --target=thumbv6m-none-eabi -mcpu=cortex-m0plus \
          -- muls __aeabi_uidiv __aeabi_fmul
 compiles --target=avr-unknown-unknown -mcpu=atmega328p \
          -- __mulsi3 __udivmodsi4 __mulsf3
+
+"$bin/llvm-gcc" --target=avr-unknown-unknown -mcpu=atmega328p -S \
+   "$here/avr_float.ads" -o avr_float.s
+result $? "Long_Float on AVR"
 exit $failed
