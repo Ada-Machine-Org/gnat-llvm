@@ -34,6 +34,13 @@ with GNATLLVM.Variables;   use GNATLLVM.Variables;
 
 package body GNATLLVM.Instructions is
 
+   function Needs_Integer_Access
+     (Ptr : GL_Value; GT : GL_Type; MD : MD_Type; Bits : ULL) return Boolean
+     with Pre => Is_Reference (Ptr) and then Present (GT);
+   --  Return True if a load or store of an object of type GT and size Bits
+   --  at Ptr has to be done as an access to one integer of that size.  MD is
+   --  the LLVM type of the object.
+
    function No_Overflow_Test
      (Result, LHS : GL_Value; RHS : GL_Value := No_GL_Value) return Boolean
      with Pre => Present (Result) and then Present (LHS);
@@ -1405,6 +1412,39 @@ package body GNATLLVM.Instructions is
         (Ptr, Element_Type_Of (Ptr), GT, R, Val_Idxs, Name);
    end GEP_Idx_To_Relationship;
 
+   --------------------------
+   -- Needs_Integer_Access --
+   --------------------------
+
+   function Needs_Integer_Access
+     (Ptr : GL_Value; GT : GL_Type; MD : MD_Type; Bits : ULL) return Boolean
+   is
+      Align : constant ULL :=
+        ULL (Nat'Max (Get_Type_Alignment (GT), Alignment (Ptr)));
+
+   begin
+      --  LLVM accesses integers and pointers with a single instruction if
+      --  the target can do that, so there's nothing to do for them.
+
+      if Atomic_Kind (MD) or else Bits = 0 or else Align < Bits then
+         return False;
+
+      elsif Is_Atomic (Ptr) then
+         return True;
+
+      --  A volatile load or store of an aggregate is split into one access
+      --  per component of the LLVM type. For an object with full access, that
+      --  violates RM C.6 as extended by Volatile_Full_Access: device registers
+      --  often ignore or replicate narrow accesses. For other volatile
+      --  records, one access is allowed and also what GCC does. But we must
+      --  not combine the components of an array with volatile components.
+
+      else
+         return Is_Volatile (Ptr) and then Bits in 8 | 16 | 32 | 64
+           and then (Is_Full_Access (GT) or else not Is_Array_Type (GT));
+      end if;
+   end Needs_Integer_Access;
+
    ----------
    -- Load --
    ----------
@@ -1427,12 +1467,10 @@ package body GNATLLVM.Instructions is
       --  Size in bits that will be loaded by this instruction
 
       Special_Atomic : constant Boolean         :=
-        Is_Data (New_R) and then Is_Atomic (Ptr)
-          and then not Atomic_Kind (MD)
-          and then Result_Bits /= 0
-          and then ULL (Nat'(Get_Type_Alignment (Load_GT))) >= Result_Bits;
-      --  True if this is an atomic reference that LLVM can't handle
-      --  directly.
+        Is_Data (New_R)
+          and then Needs_Integer_Access (Ptr, Load_GT, MD, Result_Bits);
+      --  True if this is an atomic or volatile reference that LLVM can't
+      --  handle directly.
 
       Ptr_MD         : constant MD_Type         :=
         (if Special_Atomic then Int_Ty (Result_Bits) else MD);
@@ -1512,8 +1550,8 @@ package body GNATLLVM.Instructions is
       Result_Bits    : constant ULL     :=
         (if Is_Data (Expr) then Get_Type_Size (MD) else 0);
       Special_Atomic : constant Boolean :=
-        Is_Data (Expr) and then Is_Atomic (Ptr) and then not Atomic_Kind (MD)
-          and then ULL (Nat'(Get_Type_Alignment (GT))) >= Result_Bits;
+        Is_Data (Expr)
+          and then Needs_Integer_Access (Ptr, GT, MD, Result_Bits);
       Equiv_MD       : constant MD_Type :=
         (if   Special_Atomic then Int_Ty (Result_Bits) else No_MD_Type);
       Val_To_Store   : Value_T          := +Expr;
