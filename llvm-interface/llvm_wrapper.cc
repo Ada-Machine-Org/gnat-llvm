@@ -2125,6 +2125,8 @@ static StringRef getRISCVArch(const Triple &T, StringRef Arch, StringRef CPU,
 
   // If we still don't have an architecture, choose a default based on the
   // triple.
+  if (T.isRISCV32())
+    return (T.getOS() == Triple::UnknownOS) ? "rv32imac" : "rv32imafdc";
   return (T.getOS() == Triple::UnknownOS) ? "rv64imac" : "rv64imafdc";
 }
 
@@ -2240,6 +2242,7 @@ extern "C" char *Get_Features(const char *TargetTriple, const char *Arch,
     return strdup(join(Features, ",").c_str());
   }
 
+  case Triple::riscv32:
   case Triple::riscv64: {
     // This part is based on Clang's riscv::getRISCVTargetFeatures (see
     // clang/lib/Driver/ToolChains/Arch/RISCV.cpp).

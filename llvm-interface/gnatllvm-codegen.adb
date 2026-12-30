@@ -1032,7 +1032,7 @@ package body GNATLLVM.Codegen is
       --  Clang stores the ABI in the module for RISC-V only, so we do the same
       --  here.
 
-      if Is_RISCV64_Target then
+      if Starts_With (Normalized_Target_Triple.all, "riscv") then
          Add_Module_Flag
            (Module, Module_Flag_Behavior_Error, "target-abi", 10,
             MD_String_In_Context_2 (Get_Global_Context, ABI.all, ABI'Length));

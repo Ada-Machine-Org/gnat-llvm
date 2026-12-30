@@ -1,0 +1,87 @@
+#!/bin/bash
+#  Code generation for embedded targets, without running anything:
+#    - every access to a device register is one load or store of 32 bits
+#    - the switches for the instruction set reach the back end
+#
+#  Environment:
+#    GNAT_LLVM     directory with llvm-gcc (default: ../../llvm-interface/bin)
+#
+#  Exit status: 0 if every check passed
+
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+bin=$(cd "${GNAT_LLVM:-$here/../../llvm-interface/bin}" && pwd) || exit 1
+out=$(mktemp -d) || exit 1
+trap 'rm -rf "${out:?}"' EXIT
+cd "$out" || exit 1
+failed=0
+
+result () {  # result STATUS NAME
+  if [ "$1" = 0 ]; then echo "PASS: $2"; else echo "FAIL: $2"; failed=1; fi
+}
+
+#  Reading a component needs one load, writing one a load and a store, and an
+#  aggregate only a store. The registers are the only objects at a constant
+#  address, and LLVM never splits a volatile access of this size.
+check_registers () {
+  awk '
+    /^define/ { name = $0; sub (/^.*@registers__/, "", name)
+                sub (/\(.*/, "", name); kind = name; sub (/_.*/, "", kind)
+                l = s = 0; next }
+    /inttoptr/ {
+      if ($0 ~ /= load volatile i32, ptr (inttoptr|getelementptr)/) l++
+      else if ($0 ~ /store volatile i32 .*, ptr (inttoptr|getelementptr)/) s++
+      else { print name ": " $0; bad = 1 } }
+    /^}/ { if (kind == "read" || kind == "write" || kind == "set") {
+             n++
+             if (l != (kind != "set") || s != (kind != "read")) {
+               print name ": " l " loads, " s " stores"; bad = 1 } } }
+    END { if (n != 13) { print n " subprograms"; bad = 1 }; exit bad }' "$1"
+}
+
+for target in "thumbv6m-none-eabi -mcpu=cortex-m0plus" \
+              "thumbv7em-none-eabihf -mcpu=cortex-m4" \
+              "riscv32-none-elf -march=rv32imc -mabi=ilp32" \
+              "riscv64-none-elf -march=rv64gc -mabi=lp64d -mcmodel=medany" \
+              "xtensa-esp-unknown-elf -mcpu=esp8266 -mno-windowed" \
+              "xtensa-esp-unknown-elf -mcpu=esp32 -mno-windowed"; do
+  read -ra switches <<< "--target=$target"
+  for opt in -O0 -O2; do
+    "$bin/llvm-gcc" "${switches[@]}" $opt -gnat2022 -S -emit-llvm \
+       "$here/registers.adb" -o registers.ll && check_registers registers.ll
+    result $? "registers $target $opt"
+  done
+done
+
+#  compiles SWITCHES -- INSTRUCTION...: the assembly of arith.adb contains
+#  each of the instructions
+compiles () {
+  local switches=() ok=0 i
+  while [ "$1" != -- ]; do switches+=("$1"); shift; done
+  shift
+  "$bin/llvm-gcc" "${switches[@]}" -O2 -S "$here/arith.adb" -o arith.s || ok=1
+  for i in "$@"; do
+    grep -qw -e "$i" arith.s || { echo "missing: $i"; ok=1; }
+  done
+  result $ok "arith ${switches[*]}"
+}
+
+compiles --target=riscv32-none-elf -march=rv32imc -mabi=ilp32 \
+         -- mul divu __mulsf3
+compiles --target=riscv32-none-elf -march=rv32i -mabi=ilp32 \
+         -- __mulsi3 __udivsi3 __mulsf3
+compiles --target=riscv32-none-elf -march=rv32imafc -mabi=ilp32f \
+         -- mul divu 'fmul[.]s'
+compiles --target=riscv64-none-elf -march=rv64gc -mabi=lp64d \
+         -- mulw divuw 'fmul[.]s'
+compiles --target=xtensa-esp-unknown-elf -mcpu=esp8266 -mno-windowed \
+         -- mull __udivsi3 __mulsf3 'ret'
+compiles --target=xtensa-esp-unknown-elf -mcpu=esp32 -mno-windowed \
+         -- mull quou 'mul[.]s' 'ret'
+compiles --target=xtensa-esp-unknown-elf -mcpu=esp32s3 \
+         -- entry mull quou 'mul[.]s' 'retw'
+compiles --target=thumbv6m-none-eabi -mcpu=cortex-m0plus \
+         -- muls __aeabi_uidiv __aeabi_fmul
+compiles --target=avr-unknown-unknown -mcpu=atmega328p \
+         -- __mulsi3 __udivmodsi4 __mulsf3
+exit $failed
