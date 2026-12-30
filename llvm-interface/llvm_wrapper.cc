@@ -1444,6 +1444,50 @@ static void add_wasm_stack_check(Function &F) {
   Bld.CreateUnreachable();
 }
 
+/* In a function with an object of dynamic size, most targets lower the stack
+   pointer for the arguments of a call that don't fit into registers, and raise
+   it again behind the call.  If the call unwinds to a landing pad of the same
+   function, the second part is left out: every exception that is handled in a
+   loop makes the stack grow.  So save the stack pointer before each invoke,
+   and restore it at the landing pad.  This is done after the optimizer, which
+   would otherwise move code between the two, and can add more such functions
+   by inlining.  */
+
+static void restore_stack_at_landing_pads(Function &F) {
+  bool Dynamic = false;
+  SmallVector<LandingPadInst *, 8> Pads;
+
+  for (Instruction &I : instructions(F)) {
+    if (auto *A = dyn_cast<AllocaInst>(&I))
+      Dynamic |= !A->isStaticAlloca();
+    else if (auto *L = dyn_cast<LandingPadInst>(&I))
+      Pads.push_back(L);
+  }
+  if (!Dynamic)
+    return;
+
+  for (LandingPadInst *Pad : Pads) {
+    BasicBlock *BB = Pad->getParent();
+    SmallVector<BasicBlock *, 8> Preds(predecessors(BB));
+    if (Preds.empty())
+      continue;
+
+    SmallVector<Value *, 8> Saved;
+    for (BasicBlock *Pred : Preds)
+      Saved.push_back(IRBuilder<>(Pred->getTerminator()).CreateStackSave());
+
+    Value *SP = Saved[0];
+    if (Preds.size() > 1) {
+      PHINode *Phi = IRBuilder<>(BB, BB->begin())
+                         .CreatePHI(SP->getType(), Preds.size(), "stack");
+      for (unsigned I = 0; I < Preds.size(); I++)
+        Phi->addIncoming(Saved[I], Preds[I]);
+      SP = Phi;
+    }
+    IRBuilder<>(BB, BB->getFirstInsertionPt()).CreateStackRestore(SP);
+  }
+}
+
 static bool g_non_call_exceptions = false;
 
 /* Make the optimizer allow for exceptions that a signal handler raises from an
@@ -1640,6 +1684,7 @@ LLVM_Optimize_Module(Module *M, TargetMachine *TM, int CodeOptLevel,
 
   for (Function &F : *M)
     if (!F.isDeclaration()) {
+      restore_stack_at_landing_pads(F);
       if (g_wasm_stack_check)
         add_wasm_stack_check(F);
       if (g_wasm_eh_enabled)
