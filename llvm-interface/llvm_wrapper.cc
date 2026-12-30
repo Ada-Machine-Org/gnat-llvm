@@ -29,6 +29,7 @@
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
+#include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Instruction.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
@@ -403,6 +404,34 @@ extern "C" Value *Build_Insert_Value_C(IRBuilder<> *bld, Value *aggr,
                                        Value *elt, unsigned *IdxList,
                                        unsigned NumIdx, char *name) {
   return bld->CreateInsertValue(aggr, elt, {IdxList, NumIdx}, name);
+}
+
+/* Return V, which has an integer or floating-point type, with the order of
+   its bytes reversed.  The LLVM intrinsic only takes integers with an even
+   number of bytes and isn't folded by the builder, so do both here.  */
+
+extern "C" Value *Build_Byte_Swap(IRBuilder<> *bld, Value *v) {
+  Type *ty = v->getType();
+  const unsigned bits = ty->getPrimitiveSizeInBits().getFixedValue();
+
+  if (bits <= 8 || bits % 8 != 0 || isa<UndefValue>(v))
+    return v;
+
+  LLVMContext &ctx = ty->getContext();
+  Type *int_ty = IntegerType::get(ctx, bits);
+  Value *res = ty->isIntegerTy() ? v : bld->CreateBitCast(v, int_ty);
+
+  if (auto *ci = dyn_cast<ConstantInt>(res))
+    res = ConstantInt::get(int_ty, ci->getValue().byteSwap());
+  else if (bits % 16 == 0)
+    res = bld->CreateUnaryIntrinsic(Intrinsic::bswap, res);
+  else {
+    res = bld->CreateZExt(res, IntegerType::get(ctx, bits + 8));
+    res = bld->CreateUnaryIntrinsic(Intrinsic::bswap, res);
+    res = bld->CreateTrunc(bld->CreateLShr(res, 8), int_ty);
+  }
+
+  return ty->isIntegerTy() ? res : bld->CreateBitCast(res, ty);
 }
 
 /* The LLVM C interface only provides a subset of the arguments for building

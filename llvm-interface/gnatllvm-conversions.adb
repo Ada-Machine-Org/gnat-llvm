@@ -17,6 +17,7 @@
 
 with Einfo.Utils; use Einfo.Utils;
 with Errout;      use Errout;
+with Rtsfind;     use Rtsfind;
 with Snames;      use Snames;
 
 with GNATLLVM.Aliasing;     use GNATLLVM.Aliasing;
@@ -318,6 +319,29 @@ package body GNATLLVM.Conversions is
       In_GT_Uns   : constant Boolean          := Is_Unsigned_For_RM (In_GT);
       Error_N     : constant Opt_N_Subexpr_Id :=
         (if Present (From_N) then From_N else N);
+      FE_Swapped  : constant Boolean          :=
+        Nkind (N) = N_Function_Call and then not Comes_From_Source (N)
+          and then Is_Entity_Name (Name (N))
+          and then (Is_RTE (Entity (Name (N)), RE_Bswap_16)
+                      or else Is_RTE (Entity (Name (N)), RE_Bswap_32)
+                      or else Is_RTE (Entity (Name (N)), RE_Bswap_64)
+                      or else Is_RTE (Entity (Name (N)), RE_Bswap_128));
+      --  True if N is a byte swap that the front end made. It does that
+      --  when it extracts a component with the reverse storage order from
+      --  a bit-packed array that has it too (Revert_Storage_Order in
+      --  Exp_Pakd), and the result has the bytes of that component.
+
+      Reverse_Scalar_To_Composite : constant Boolean :=
+        Has_Reverse_SSO (Full_Etype (GT))
+          and then Is_Scalar_Type (In_GT)
+          and then not Is_Packed_Array_Impl_Type (In_GT)
+          and then not FE_Swapped
+          and then not For_LHS;
+      Reverse_Composite_To_Scalar : constant Boolean :=
+        Has_Reverse_SSO (Full_Etype (In_GT))
+          and then Is_Scalar_Type (GT)
+          and then not Is_Packed_Array_Impl_Type (GT)
+          and then not For_LHS;
 
    begin
       --  We have to be careful here. There isn't as clear a distinction
@@ -376,11 +400,77 @@ package body GNATLLVM.Conversions is
          end if;
 
          return Result;
+      end if;
+
+      --  If we have a reference to a scalar that's stored in the reverse
+      --  storage order, what's converted is its value, so we need to load
+      --  it now: viewing what the reference points to as an object of
+      --  another type would give the bytes in the wrong order.
+
+      if Reverse_SSO (Result) and then not For_LHS then
+         Result := Get (Result, Data);
+      end if;
+
+      --  An unchecked conversion of a scalar to a composite type that has
+      --  the reverse storage order gives the bytes that the scalar would
+      --  have as the first component of an object of such a type, so that
+      --  the result doesn't depend on the target. This doesn't apply to
+      --  a bit-packed array that's implemented as an integer since it's
+      --  not a scalar and the bytes in an object of that type are already
+      --  the ones of the array.
+
+      if Is_Unchecked and then Reverse_Scalar_To_Composite then
+         Result := Reverse_Scalar_Bytes (Get (Result, Data), True,
+                                         Justified => True);
+
+         --  What we have now are the bytes of the result and no longer a
+         --  value of In_GT, so we can't treat it as one below: converting
+         --  it to the primitive type of In_GT, for example, may drop the
+         --  bits that the swap moved to the high-order end. So make the
+         --  result here, either as a constant or by storing those bytes
+         --  into memory that's large enough for both.
+
+         if not Is_Nonnative_Type (GT) then
+            if Can_Convert_Aggregate_Constant (Result, GT) then
+               declare
+                  Out_GT : constant GL_Type  :=
+                    (if   Is_Padded_GL_Type (GT) then Primitive_GL_Type (GT)
+                     else GT);
+                  Out_MD : constant MD_Type  := Type_Of (Out_GT);
+                  Cvt_V  : constant GL_Value :=
+                    G (Convert_Aggregate_Constant (+Result, +Out_MD),
+                       Out_GT, Out_MD);
+
+               begin
+                  return (if   Out_GT = GT then Cvt_V
+                          else From_Primitive (Cvt_V, GT));
+               end;
+            else
+               declare
+                  Mem_GT     : constant GL_Type  :=
+                    (if   ULL'(Get_Type_Size (Type_Of (GT))) >=
+                            ULL'(Get_Type_Size (Type_Of (Result)))
+                     then GT else Related_Type (Result));
+                  Memory     : constant GL_Value :=
+                    Allocate_For_Type (Mem_GT);
+                  Store_Inst : constant Value_T  :=
+                    Build_Store (IR_Builder, +Result, +Memory);
+
+               begin
+                  Set_Alignment (Store_Inst,
+                                 unsigned (To_Bytes (Alignment (Memory))));
+                  Result := Convert_Ref (Memory, GT);
+                  Initialize_Alignment (Result);
+                  return Result;
+               end;
+            end if;
+         end if;
+      end if;
 
       --  If we're converting to an elementary type and need an overflow
       --  check, do that.
 
-      elsif Is_Elementary_Type (GT) and then Need_Overflow_Check then
+      if Is_Elementary_Type (GT) and then Need_Overflow_Check then
          Result := To_Primitive (Get (Result, Data));
          Emit_Overflow_Check (Result, From_N);
          Result := Convert (Result, GT,
@@ -590,6 +680,16 @@ package body GNATLLVM.Conversions is
          if Related_Type (Result) /= GT then
             Result := From_Primitive (Result, GT, No_Copy => Is_Unchecked);
          end if;
+      end if;
+
+      --  Likewise, an unchecked conversion of a composite type that has
+      --  the reverse storage order to a scalar gives the value that a
+      --  scalar that's the first component of an object of such a type
+      --  would have.
+
+      if Is_Unchecked and then Reverse_Composite_To_Scalar then
+         Result := Reverse_Scalar_Bytes (Get (Result, Data), False,
+                                         Justified => True);
       end if;
 
       --  For unchecked conversion, if the result is a non-biased

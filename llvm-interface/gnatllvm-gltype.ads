@@ -675,6 +675,15 @@ package GNATLLVM.GLType is
      (Is_Atomic (Full_Etype (GT)))
      with Pre => Present (GT);
 
+   function Component_Has_Reverse_SSO
+     (Comp_GT, Encl_GT : GL_Type) return Boolean
+   is
+     (Component_Has_Reverse_SSO (Full_Etype (Comp_GT), Full_Etype (Encl_GT)))
+     with Pre => Present (Comp_GT) and then Present (Encl_GT);
+   --  True if a component of type Comp_GT in an object of the record or
+   --  array type Encl_GT is a scalar that we have to byte-swap when we
+   --  load or store it.
+
    function Is_Access_Protected_Subprogram_Type
      (GT : GL_Type) return Boolean
    is

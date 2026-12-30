@@ -1296,6 +1296,14 @@ package body GNATLLVM.Arrays is
          Vals (Idx) :=
            (if   Dims_Left = 1 then Emit_Convert_Value (Expr, Comp_Type)
             else Emit_Constant_Aggregate (Expr, Comp_Type, GT, Dims_Left - 1));
+
+         --  The scalars inside the value of an array are just as they'd
+         --  be in memory, so we may have to swap bytes here.
+
+         if Dims_Left = 1 and then Component_Has_Reverse_SSO (Comp_Type, GT)
+         then
+            Vals (Idx) := Reverse_Scalar_Bytes (Vals (Idx), True);
+         end if;
          Idx        := Idx + 1;
          Next (Expr);
       end loop;
@@ -1720,6 +1728,7 @@ package body GNATLLVM.Arrays is
 
          Mark_Atomic   (Result, Has_Atomic_Components (GT));
          Mark_Volatile (Result, Has_Volatile_Components (GT));
+         Set_Reverse_SSO (Result, Component_Has_Reverse_SSO (Comp_GT, GT));
          Adjust_Array_Component_Alignment (Result, V, Comp_GT);
          Maybe_Initialize_TBAA_For_Array_Component (Result, GT);
          return Result;
@@ -1758,6 +1767,7 @@ package body GNATLLVM.Arrays is
 
          Set_TBAA_Type (Result, No_Metadata_T);
          Mark_Volatile (Result, Has_Volatile_Components (GT));
+         Set_Reverse_SSO (Result, Component_Has_Reverse_SSO (Comp_GT, GT));
          Adjust_Array_Component_Alignment (Result, Data, Comp_GT);
          Maybe_Initialize_TBAA_For_Array_Component (Result, GT);
          return Result;
@@ -1876,9 +1886,20 @@ package body GNATLLVM.Arrays is
       elsif Is_Data (Result) and then not For_LHS and then not Prefer_LHS
         and then (for all J of Idxs => Is_A_Constant_Int (J))
       then
-         return Extract_Value (Full_Component_GL_Type (Result),
-                               To_Primitive (Result),
-                               Idxs_From_GL_Values (Idxs));
+         --  The scalars inside the value of an array are just as they'd
+         --  be in memory, so we may have to swap bytes here.
+
+         declare
+            GT      : constant GL_Type := Related_Type (Result);
+            Comp_GT : constant GL_Type := Full_Component_GL_Type (Result);
+
+         begin
+            Result := Extract_Value (Comp_GT, To_Primitive (Result),
+                                     Idxs_From_GL_Values (Idxs));
+
+            return (if   Component_Has_Reverse_SSO (Comp_GT, GT)
+                    then Reverse_Scalar_Bytes (Result, False) else Result);
+         end;
       else
          --  Otherwise, get a reference and do the indexing
 
@@ -1914,7 +1935,11 @@ package body GNATLLVM.Arrays is
         and then (for all J of Idxs => Is_A_Constant_Int (J))
       then
          Result := Insert_Value
-           (LHS, RHS, Idxs_From_GL_Values (Swap_Indices (Idxs, LHS)));
+           (LHS,
+            (if   Component_Has_Reverse_SSO (Full_Component_GL_Type (LHS),
+                                             Related_Type (LHS))
+             then Reverse_Scalar_Bytes (Get (RHS, Data), True) else RHS),
+            Idxs_From_GL_Values (Swap_Indices (Idxs, LHS)));
       else
          --  It's possible at this point that LHS isn't a reference. This
          --  can happen if we're in a VFA case with a variable index, for

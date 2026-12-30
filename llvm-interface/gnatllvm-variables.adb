@@ -253,6 +253,10 @@ package body GNATLLVM.Variables is
    --  result and any emitted code. See if the result is an aggregate
    --  constant that can be converted to GT. Return whether it can or not.
 
+   function Is_Reverse_SSO_Component_Ref (N : N_Subexpr_Id) return Boolean;
+   --  Return True if N is a reference to a component of a record or
+   --  an array that's a scalar stored in the reverse storage order
+
    function Is_Static_Location (N : N_Subexpr_Id) return Boolean;
    --  Return True if N represent an object with constant address
 
@@ -981,10 +985,18 @@ package body GNATLLVM.Variables is
                   return False;
                end if;
 
+               --  If the components are scalars stored in the reverse
+               --  storage order, they can't be symbolic constants since
+               --  we can't swap the bytes of such a constant.
+
                Expr := First (Expressions (N));
                while Present (Expr) loop
-                  exit when not Is_No_Elab_Needed (Expr, Not_Symbolic,
-                                                   Restrict_Types);
+                  exit when not Is_No_Elab_Needed
+                    (Expr,
+                     Not_Symbolic
+                       or else Component_Has_Reverse_SSO
+                                 (Full_Component_Type (GT), Full_Etype (GT)),
+                     Restrict_Types);
                   Next (Expr);
                end loop;
 
@@ -999,11 +1011,18 @@ package body GNATLLVM.Variables is
                   then
                      Elaborate_Scope (F);
                      F := Find_Matching_Field (Full_Scope (F), F);
+
+                     --  As above for scalars stored in the reverse
+                     --  storage order.
+
                      exit when not Box_Present (Expr)
-                       and then (not Is_No_Elab_For_Convert (Expression (Expr),
-                                                             Field_Type (F),
-                                                             Not_Symbolic,
-                                                             Restrict_Types)
+                       and then (not Is_No_Elab_For_Convert
+                                   (Expression (Expr), Field_Type (F),
+                                    Not_Symbolic
+                                      or else Component_Has_Reverse_SSO
+                                                (Full_Etype (F),
+                                                 Full_Scope (F)),
+                                    Restrict_Types)
                                    or else Is_Large_Array_Bitfield (F));
                   end if;
 
@@ -1068,9 +1087,14 @@ package body GNATLLVM.Variables is
             | N_Type_Conversion
             | N_Qualified_Expression =>
 
-            return Is_No_Elab_For_Convert (Expression (N), GT, Not_Symbolic,
-                                           Restrict_Types)
-              --  Operand must not need elaboration
+            return Is_No_Elab_For_Convert
+                     (Expression (N), GT,
+                      Not_Symbolic
+                        or else (Nkind (N) = N_Unchecked_Type_Conversion
+                                   and then Has_Reverse_SSO (Full_Etype (GT))),
+                      Restrict_Types)
+              --  Operand must not need elaboration and it can't be
+              --  symbolic if we have to swap its bytes.
 
               and then (not Is_Scalar_Type (GT)
                         or else Type_Of (GT) = Address_MD
@@ -1789,7 +1813,15 @@ package body GNATLLVM.Variables is
       if No (Out_Val) then
          Out_Val := Add_Global (Module, Type_Of (+In_V),
                                 Globalize_Name ("for.ref"));
-         Set_Initializer       (Out_Val, +In_V);
+         --  If this is a bit-packed array that has the reverse storage
+         --  order and is implemented as an integer, each load and store
+         --  swaps its bytes, so we have to do that here too.
+
+         Set_Initializer
+           (Out_Val,
+            (if   Relationship (In_V) = Data
+                    and then Is_Reverse_SSO_Modular_PAT (Full_Etype (GT))
+             then Reverse_Scalar_Bytes (+In_V, GT, True) else +In_V));
          Set_Global_Constant   (Out_Val, True);
          Set_Unnamed_Addr      (Out_Val, True);
          Const_Map.Set         (+In_V,  Out_Val);
@@ -2726,6 +2758,33 @@ package body GNATLLVM.Variables is
 
    end Emit_Renaming_Declaration;
 
+   ---------------------------------
+   -- Is_Reverse_SSO_Component_Ref --
+   ---------------------------------
+
+   function Is_Reverse_SSO_Component_Ref (N : N_Subexpr_Id) return Boolean is
+   begin
+      case Nkind (N) is
+         when N_Selected_Component =>
+            return Component_Has_Reverse_SSO
+              (Full_Etype (N), Full_Scope (Selector_Field (N)));
+
+         when N_Indexed_Component =>
+            declare
+               TE : constant Type_Kind_Id := Full_Etype (Prefix (N));
+
+            begin
+               return Component_Has_Reverse_SSO
+                 (Full_Etype (N),
+                  (if   Is_Access_Type (TE) then Full_Designated_Type (TE)
+                   else TE));
+            end;
+
+         when others =>
+            return False;
+      end case;
+   end Is_Reverse_SSO_Component_Ref;
+
    -----------------
    -- Emit_Entity --
    -----------------
@@ -2874,6 +2933,18 @@ package body GNATLLVM.Variables is
 
             if No (V) then
                raise Program_Error;
+            end if;
+
+            --  If this renames a scalar that's stored in the reverse
+            --  storage order and we only have a variable that contains
+            --  its address, say so now, so that we swap the bytes of
+            --  what we load from or store at that address.
+
+            if Is_Double_Reference (V) and then Is_Object (Full_E)
+              and then Present (Renamed_Object (Full_E))
+              and then Is_Reverse_SSO_Component_Ref (Renamed_Object (Full_E))
+            then
+               Set_Reverse_SSO (V, True);
             end if;
 
             return (if   Is_Double_Reference (V) then Get (V, Any_Reference)

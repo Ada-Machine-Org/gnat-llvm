@@ -1,0 +1,169 @@
+G_Plain.A : 12 34
+G_Plain.B : 89 ab cd ef
+G_Plain.C : 01 23 45 67 89 ab cd ef
+G_Plain.F : 3f c0 00 00
+G_Plain.D : c0 02 00 00 00 00 00 00
+G_Plain.E : 05 06
+G_Plain.X : 00 00 00 1c
+P.A = 4660
+P.B = 2309737967
+P.C/3 = 27328509738828965
+P.F*4 = 6
+P.D*4 =-9
+P.E = 2
+P.X*8 = 28
+Target = 8
+P.A : 12 35
+P.B : 01 02 03 04
+P.C : 01 23 45 67 89 ab cd 10
+P.F : 3f 40 00 00
+P.D : bf ec 00 00 00 00 00 00
+P.E : 03 04
+P.X : 00 00 00 14
+P = G_Plain: FALSE
+P = G_Plain: TRUE
+G_Bits : b3 ab ce f5 6d f7 7e
+B : b3 ab ce f5 6d f7 7e
+B.A = 5
+B.B = 19
+B.C = 2748
+B.D = 1
+B.E = 3735928559
+B.F = 6
+B : 5e 12 30 5d 6f 80 69
+B : e0 ff fc 00 00 00 0c
+B.E = 2147483649
+O : b5 9a 57 1c 0d e5
+O.I.X = 21
+O.I.Y = 2469
+O.I.Z = 3
+O.N = 49374
+O : b5 5a 9d 1c 0d e5
+I : aa d4 e0
+I.X = 21
+I.Y = 1449
+I.Z = 6
+O : aa 5a 9d 1c 0d e5
+M.H : 01 02 03 04
+M.L.V : 08 07 06 05
+M.L.W : 0a 09
+M.T : 0b 0c
+M.H : 01 02 03 04
+M.L.V : 09 07 06 05
+M.L.W : 0a 09
+M.T : 09 0a
+N.H : 04 03 02 01
+N.L.V : 05 06 07 08
+N.L.W : 09 0a
+N.T : 0c 0b
+N.H : d4 c3 b2 a1
+N.L.V : a1 b2 c3 d4
+N.L.W : e5 f6
+N.T : 0c 0b
+Small.V = 2712847316
+Small.W = 58870
+M.H : 01 02 03 04
+M.L.V : d4 c3 b2 a1
+M.L.W : f6 e5
+M.T : 09 0a
+Pad.I : ff ff ff ff ff ff ff fe
+Pad.J : 00 00 12 34
+Pad.I =-6
+Pad.J = 4660
+G_Arr : 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00
+A : 11 22 33 45 55 66 77 8a 99 aa bb cf dd ee ff 04
+A : 00 ff 00 fe 00 ff 00 ff 00 ff 01 00 00 ff 01 01
+Make_Arr(2) = 17
+A : 00 ff 00 fe 00 ff 01 00 00 ff 01 01 00 ff 01 01
+A : 01 02 03 04 01 02 03 04 01 02 03 04 01 02 03 04
+A : 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ca fe
+A2 : 00 01 00 02 00 03 01 02 03 04 05 06
+A2 : 00 01 00 02 00 03 05 09 03 04 05 06
+D : 01 00 00 02 a0 b0 c0 d0 01 00 00 02 01 00 00 02 01 00 00 02
+Sum (D) = 2763047128
+Sum (D(2..3)) = 2712715474
+W : 10 41 10 42 10 43
+W : 10 41 00 41 10 43
+W(3) = Hex_00001043
+F : 3f f0 00 00 00 00 00 00 c0 08 00 00 00 00 00 00
+F sum =-2
+RA.V : a1 b2 c3 d4
+RA.W : e5 f6
+RA.V : a1 b2 c3 d4
+RA.W : e5 f7
+RA.V : a1 b2 c3 d4
+RA.W : e5 f6
+G_Arr : 12 23 34 45 56 67 78 89 99 aa bb cc dd ee ff 00
+P.A : 12 34
+P.B : 8b ad cf f1
+G_Ren = 2578103245
+G_Ren2 = 4661
+R1 = 51967
+R2 = 58871
+G_Arr : 12 23 34 45 56 67 78 89 99 aa bb cd dd ee ff 00
+G_Plain.A : 12 35
+G_Ren3 = 3723427840
+G_Ren4 =-18
+G_Arr : 12 23 34 45 56 67 78 89 99 aa bb cd dd ef 00 00
+G_Plain.D : c0 12 00 00 00 00 00 00
+W.Q : 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10
+W.S : ff fe
+W.Q mod = 219025169
+W.S =-3
+W.Q : 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 11
+G_PA27 : 55 b3 5d e0
+C_PA27 : 09 4d 0a c0
+G_PA27 (2) = 205
+C_PA27 (2) = 308
+G_PA27 : aa b3 42 40
+G_PA32 : 12 34 56 70
+G_PA32 : 12 34 56 77
+L27 : 88 80 e2 20
+L27 = G_PA27: FALSE
+L27 = G_PA27: TRUE
+LB : 80 20
+Big : 10 12 02 30 34 04 50 56 06 70 78 08 90 9a 0a b0 bc 0c d0 de 0e f0 f0 10 11 12 12 31 34 14
+Big (7) = 1799
+BB : 20 00 00 00 00 00 00 00 04 00 00 00 10
+BB (70) = TRUE
+WL.K : 02 01
+WL.A : 12 34 56 77
+WL.M : 04 03
+WB.K : 01 02
+WB.A : 12 34 56 77
+WB.M : 03 04
+WL.A (3) = 3
+WB.A (3) = 3
+WL.K : 02 01
+WL.A : 15 34 56 77
+WL.M : 04 03
+WB.K : 01 02
+WB.A : 15 34 56 77
+WB.M : 03 04
+D1.N = 3
+D1.Data (3) = 50595078
+D1.Post = 41378
+D1.I =-3
+D1'Size = 256
+D2.G = 2828
+D2.F*2 = 4
+D2.N = 3
+D2.Post = 41378
+D2.I =-3
+Get = 16909060
+Get = 16910346
+T2.A : 01 02 03 04
+T2.B : 05 06
+R : 01 02 03 04
+R2 : 0a 0b 0c 0d
+To_U32 (R2) = 168496141
+To_U32 (agg) = 65538
+R3 : 40 40 00 00
+To_Flt (R3) = 3
+R.H = 258
+B4 : 0a 0b 0c 0d
+PA : 0a 0b 0c 0d
+PA (1) = 0
+To_U32 (PA) = 168496141
+PA (2) = 2
+B4 : 12 34 56 78

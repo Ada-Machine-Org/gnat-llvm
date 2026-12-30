@@ -21,6 +21,7 @@ with Restrict;    use Restrict;
 with Rident;      use Rident;
 with Sinput;      use Sinput;
 with Targparm;    use Targparm;
+with Ttypes;      use Ttypes;
 
 with GNATLLVM.Blocks;      use GNATLLVM.Blocks;
 with GNATLLVM.Codegen;     use GNATLLVM.Codegen;
@@ -1445,6 +1446,117 @@ package body GNATLLVM.Instructions is
       end if;
    end Needs_Integer_Access;
 
+   --------------------------
+   -- Reverse_Scalar_Bytes --
+   --------------------------
+
+   function Reverse_Scalar_Bytes
+     (V         : Value_T;
+      GT        : GL_Type;
+      For_Store : Boolean;
+      Justified : Boolean := False) return Value_T
+   is
+      T      : constant Type_T := Type_Of (V);
+      Result : Value_T         := V;
+
+   begin
+      case Get_Type_Kind (T) is
+         when Integer_Type_Kind =>
+            declare
+               Width : constant Nat := Nat (Get_Int_Type_Width (T));
+               Shift : constant Nat :=
+                 (if   (Is_Reverse_SSO_Modular_PAT (Full_Etype (GT))
+                          or else (Justified
+                                     and then Is_Discrete_Or_Fixed_Point_Type
+                                                (GT)))
+                         and then not Bytes_Big_Endian
+                         and then Width mod BPU = 0
+                         and then RM_Size (GT) < Width
+                  then Width - UI_To_Int (RM_Size (GT)) else 0);
+               --  The bits of a packed array start at the first bit of
+               --  the object. When the bytes are stored in the big-endian
+               --  order, that's the most significant bit of the integer
+               --  that those bytes represent, so the value that the front
+               --  end computes with is shifted in the object. It's the
+               --  same when we're asked to treat V as a field.
+
+               Count : constant Value_T :=
+                 Const_Int (T, ULL (Shift), False);
+
+            begin
+               if Shift /= 0 and then For_Store then
+                  Result := Shl (IR_Builder, Result, Count, "");
+               end if;
+
+               Result := Build_Byte_Swap (IR_Builder, Result);
+
+               if Shift /= 0 and then not For_Store then
+                  Result := L_Shr (IR_Builder, Result, Count, "");
+               end if;
+            end;
+
+         when Half_Type_Kind | Float_Type_Kind | Double_Type_Kind
+            | X86_FP80_Type_Kind | FP128_Type_Kind | PPC_FP128_Type_Kind =>
+            Result := Build_Byte_Swap (IR_Builder, Result);
+
+         when Struct_Type_Kind =>
+
+            --  If this is a scalar with padding, the scalar is the first
+            --  field.
+
+            if Is_Padded_GL_Type (GT)
+              and then Is_Scalar_Type (Primitive_GL_Type (GT))
+            then
+               Result := Insert_Value
+                 (IR_Builder, V,
+                  Reverse_Scalar_Bytes
+                    (Extract_Value (IR_Builder, V, 0, ""),
+                     Primitive_GL_Type (GT), For_Store, Justified),
+                  0, "");
+
+            --  If this is a record with a complex representation, swap
+            --  the bytes of both of its parts.
+
+            elsif Is_Complex_Record (Full_Etype (GT)) then
+               for J in 0 .. Nat (Count_Struct_Element_Types (T)) - 1 loop
+                  declare
+                     Idx  : constant unsigned := unsigned (J);
+                     Part : constant Value_T  :=
+                       Extract_Value (IR_Builder, Result, Idx, "");
+
+                  begin
+                     if Get_Type_Kind (Type_Of (Part)) in
+                          Half_Type_Kind | Float_Type_Kind | Double_Type_Kind
+                          | FP128_Type_Kind
+                     then
+                        Result := Insert_Value
+                          (IR_Builder, Result,
+                           Build_Byte_Swap (IR_Builder, Part), Idx, "");
+                     end if;
+                  end;
+               end loop;
+            end if;
+
+         when others =>
+            null;
+      end case;
+
+      return Result;
+   end Reverse_Scalar_Bytes;
+
+   --------------------------
+   -- Reverse_Scalar_Bytes --
+   --------------------------
+
+   function Reverse_Scalar_Bytes
+     (V         : GL_Value;
+      For_Store : Boolean;
+      Justified : Boolean := False) return GL_Value
+   is
+     (G_From (Reverse_Scalar_Bytes (+V, Related_Type (V), For_Store,
+                                    Justified),
+              V));
+
    ----------
    -- Load --
    ----------
@@ -1532,9 +1644,24 @@ package body GNATLLVM.Instructions is
          end;
       end if;
 
+      --  If what we loaded is a scalar that's stored in the reverse
+      --  storage order, swap its bytes.
+
+      if New_R = Data
+        and then (Reverse_SSO (Ptr)
+                    or else Is_Reverse_SSO_Modular_PAT (Full_Etype (Load_GT)))
+      then
+         Load_Inst := Reverse_Scalar_Bytes (Load_Inst, Load_GT, False);
+      end if;
+
       --  Build the result, with the proper GT, MD_Type, and relationship
 
       Result := G (Load_Inst, Load_GT, MD, New_R);
+
+      --  If we loaded a reference from a reference to it, what it points
+      --  to has the same storage order.
+
+      Set_Reverse_SSO (Result, Reverse_SSO (Ptr));
       Initialize_Alignment (Result);
       Initialize_TBAA      (Result);
       return Result;
@@ -1564,6 +1691,17 @@ package body GNATLLVM.Instructions is
 
       if Is_Undef (Expr) and then not Is_Volatile (Ptr) then
          return;
+      end if;
+
+      --  If we're storing a scalar into a location that has the reverse
+      --  storage order, swap its bytes.
+
+      if Relationship (Expr) = Data
+        and then Relationship (Ptr) = Reference
+        and then (Reverse_SSO (Ptr)
+                    or else Is_Reverse_SSO_Modular_PAT (Full_Etype (GT)))
+      then
+         Val_To_Store := Reverse_Scalar_Bytes (Val_To_Store, GT, True);
       end if;
 
       --  If Ptr has a non-default storage model, we have to generate

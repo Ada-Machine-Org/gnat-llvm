@@ -1,0 +1,96 @@
+R : ee 0c 52 e4
+R.Mode =-3
+R.Count =-1000
+R.Flags = 165
+R.Prio = 100
+R.Enable = TRUE
+R : be 0c d2 a1
+R : 3b ff d2 a1
+R.Count = 2047
+R.Enable = FALSE
+R : 3b ff d2 a1
+R : 3b ff ad 21
+R.Mode =-8
+R : 43 ff ad 21
+W.A : 12 34 56
+W tail : 0a ae cb 80 40 80 c1 01 41 81 c2 01 55 fe dc ba
+W.A = 1193046
+W.B = 683
+W.C =-1234
+W.D hi = 16909060
+W.D lo = 84281096
+W.E = 341
+W.F = 16702650
+W.A : 12 34 57
+W tail : 0a b2 cb 40 c1 82 43 03 c4 85 46 3e aa fd dc ba
+W.C =-1235
+W.D lo = 252843288
+C : 41 48 00 00 ff f9 4d 00 00 ab cd
+C.F'Valid = TRUE
+C.I'Valid = TRUE
+C.C'Valid = TRUE
+D.F'Valid = TRUE
+D.I'Valid = TRUE
+D.C'Valid = TRUE
+D.C = BLUE 2
+C.C = BLUE
+bytes of D.F = TRUE
+bytes of D.F + 1 = TRUE
+bits of C.F = TRUE
+D : 42 46 00 00 fc 18 03 00 00 00 00
+C = D = FALSE
+C = D = TRUE
+G_Addr.A = TRUE
+G_Addr.N = 4660
+G_Addrs (1) = TRUE
+G_Addrs (2) = TRUE
+G_Addr bytes = TRUE
+A : 3f 80 00 00 40 00 00 00 40 40 00 00 c0 80 00 00 3f 00 00 00 3e 80 00 00
+R.Z : 40 e0 00 00 c1 00 00 00
+A : 3f 00 00 00 3e 80 00 00 40 40 00 00 40 80 00 00 40 40 00 00 40 80 00 00
+R.Z : 40 50 00 00 c0 80 00 00
+Norm1 (A (2)) * 4 = 28
+Norm1 (R.Z) * 4 = 29
+A (3) = Z = TRUE
+A (2) = Z = TRUE
+O.X : 11 22 11 22
+O.L.X : 22 11 00 aa
+O.L.A : 11 22 11 23
+O.A : 24 11 25 11
+O.Y : 11 26
+V (1).X : 11 22 11 22
+V (1).Y : 33 49
+V (2).L.A : 11 22 12 22
+V (2).A : 8b 66 47 33
+V (2).A (1) = 26251
+V (1) = O = FALSE
+V (1).L = O.L = TRUE
+A : 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f
+A (2) = 1316376
+A : 01 02 03 14 16 18 07 08 09 0a 0b 0c 0d 0e 0f
+P : aa aa aa aa aa aa aa a0
+P : aa a0 82 aa aa c2 4a a0
+P (4).Lo = 66
+P (5).Hi = 9
+Q : 08 21 84
+Q : 18 41 ff
+Q (1).Hi = 3
+Q (2).Lo = 127
+G : 25 51 84 18 41 84 18 41 84 18 41 d5 18 41 84 18 49 84
+G (8).Lo = 85
+G (12).Hi = 19
+G (1) = E = TRUE
+P (1).Hi = 3
+P : 1d 50 82 aa aa c2 4a a0
+D.A : de ad be f0
+D.B : ca fe
+B = Base_BE (D) = FALSE
+X : 00 00 00 02 00 00 00 03 01 02 03 04 00 00 00 05 aa bb cc dd
+W : 00 00 00 04 00 00 00 05 01 02 03 04 00 00 00 02 00 00 00 03 01 02 03 04
+S < T = TRUE
+S = T = FALSE
+Sum =-590
+S : ff fe 00 04 fd a8 00 08
+W (1) in X = FALSE
+W : de ad be f3 00 00 00 05 01 02 03 04 00 00 00 02 00 00 00 03 df af c1 f3
+B.B : cb 00

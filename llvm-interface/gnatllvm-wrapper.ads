@@ -238,6 +238,11 @@ package GNATLLVM.Wrapper is
       Name     : String) return Value_T
      with Inline;
 
+   function Build_Byte_Swap (Bld : Builder_T; V : Value_T) return Value_T
+     with Import, Convention => C, External_Name => "Build_Byte_Swap";
+   --  Return V, which has an integer or floating-point type, with the
+   --  order of its bytes reversed. This folds constants.
+
    function Build_MemCpy
      (Bld         : Builder_T;
       Dst         : Value_T;

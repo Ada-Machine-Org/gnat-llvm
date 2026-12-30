@@ -130,6 +130,10 @@ jobs:
         if: inputs.suite == 'acats' && inputs.target == 'native' && !inputs.debug
         run: testsuite/tls/run.sh
 
+      - name: Test reverse storage order
+        if: inputs.suite == 'acats' && inputs.target == 'native' && !inputs.debug
+        run: testsuite/storage-order/run.sh
+
       #  Not as root: in a container, root can't set real-time priorities, but
       #  GNAT's runtime thinks so, and lto8 and test_prio hang (GCC PR 126584)
       - name: Run gnat.dg
