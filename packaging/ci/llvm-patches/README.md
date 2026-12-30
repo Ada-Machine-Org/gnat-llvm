@@ -98,6 +98,18 @@ Saving one far from the stack pointer needs two registers. If none was free,
 both were put aside in the same place, and one of them came back with the value
 of the other.
 
+## 0006-xtensa-scavenging-slot.patch
+
+Ours. An address far from the stack pointer needs a register, and if none is
+free, a place to save one. The call0 ABI (ESP8266) only had that place in frames
+of 2 KB and more, but a byte is out of reach from 256 bytes on. In between, LLVM
+stopped with "Cannot scavenge register without an emergency spill slot". Now
+there is one above 100 bytes, as in the windowed ABI.
+
+The instructions of the prologue also get the flag that marks them as such.
+Without it, a register could be saved before the stack pointer was set, in the
+frame of the caller, and read back from another address.
+
 ### LLVM's own tests
 
 All of LLVM 21.1.8's tests for Xtensa pass; 0002 and 0004 update their text
