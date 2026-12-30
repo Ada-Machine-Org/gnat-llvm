@@ -68,9 +68,28 @@ And ours, which `main` lacks (as of 2026-12-29):
 Not taken: b4c67340b and f0f90203d (atomic operations inline; AVR has other
 code for them in 21) and 1e985b6dd (no change in the generated code).
 
+## 0004-xtensa-stack-alignment.patch
+
+Three corrections of the stack on Xtensa, all ours. Espressif's back end and
+LLVM's `main` have the same faults (as of 2026-12-30):
+
+- **Over-aligned objects:** with an alignment above 32, the prologue of the
+  windowed ABI computed the correction from the frame register before that was
+  set, so the object was not aligned. It also changed the stack pointer with
+  `ADD`; only `MOVSP` moves the caller's registers that can be below it. Now the
+  limit is 16, the alignment of the stack pointer itself. An object of dynamic
+  size got no alignment above 32 at all.
+- **What cannot be aligned is an error:** the call0 ABI has no code for
+  alignments above 16, and neither has the windowed ABI in a function with
+  arguments in memory. LLVM compiled both without a word.
+- **Stack alignment:** 16 bytes, as the ABI says, not 4. A call with arguments
+  in memory from a function with an object of dynamic size left the stack
+  pointer at a multiple of 4. `__BIGGEST_ALIGNMENT__` is 16 as in GCC.
+
 ### LLVM's own tests
 
-All of LLVM 21.1.8's tests for Xtensa pass. 30 of those for AVR fail with the
+All of LLVM 21.1.8's tests for Xtensa pass; 0002 and 0004 update their text
+where the frame is laid out differently. 30 of those for AVR fail with the
 patches, because they compare text that changed. They are not updated in the
 patch:
 
