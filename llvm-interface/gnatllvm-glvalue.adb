@@ -63,6 +63,7 @@ package body GNATLLVM.GLValue is
       Is_Pristine : Boolean           := False;
       Is_Volatile : Boolean           := False;
       Is_Atomic   : Boolean           := False;
+      Reverse_SSO : Boolean           := False;
       Overflowed  : Boolean           := False;
       Aliases_All : Boolean           := False;
       SM_Object   : Opt_E_Variable_Id := Empty;
@@ -87,8 +88,12 @@ package body GNATLLVM.GLValue is
          C_Set_Entity (V, GT);
       end if;
 
+      --  Reverse_SSO describes the location that a reference points to,
+      --  so it's meaningless for anything else.
+
       return (V, GT, MD, R, Alignment, Is_Pristine, Is_Volatile, Is_Atomic,
-              Overflowed, Aliases_All, SM_Object, TBAA_Type, TBAA_Offset);
+              Reverse_SSO and then Is_Reference (R), Overflowed, Aliases_All,
+              SM_Object, TBAA_Type, TBAA_Offset);
    end G;
 
    -----------------------
@@ -230,6 +235,7 @@ package body GNATLLVM.GLValue is
                               Is_Pristine => Is_Pristine (GV),
                               Is_Volatile => Is_Volatile (GV),
                               Is_Atomic   => Is_Atomic   (GV),
+                              Reverse_SSO => Reverse_SSO (GV),
                               Overflowed  => Overflowed  (GV),
                               Aliases_All => Aliases_All (GV),
                               SM_Object   => SM_Object   (GV),
@@ -398,6 +404,15 @@ package body GNATLLVM.GLValue is
    begin
       V.Is_Pristine := False;
    end Not_Pristine;
+
+   ---------------------
+   -- Set_Reverse_SSO --
+   ---------------------
+
+   procedure Set_Reverse_SSO (V : in out GL_Value; Flag : Boolean) is
+   begin
+      V.Reverse_SSO := Flag and then Is_Reference (V);
+   end Set_Reverse_SSO;
 
    -------------------
    -- Mark_Volatile --
@@ -1812,9 +1827,22 @@ package body GNATLLVM.GLValue is
    ---------------------
 
    function Get_Initializer (V : GL_Value) return GL_Value is
-     (Initialize_Alignment
-        (G (Get_Initializer (+V), Related_Type (V),
-            Designated_Type (Type_Of (V)))));
+      GT   : constant GL_Type := Related_Type (V);
+      Init : Value_T          := Get_Initializer (+V);
+
+   begin
+      --  This is equivalent to a load, so if we have a scalar that's
+      --  stored in the reverse storage order, we have to swap its bytes.
+
+      if Reverse_SSO (V)
+        or else Is_Reverse_SSO_Modular_PAT (Full_Etype (GT))
+      then
+         Init := Reverse_Scalar_Bytes (Init, GT, False);
+      end if;
+
+      return Initialize_Alignment
+        (G (Init, GT, Designated_Type (Type_Of (V))));
+   end Get_Initializer;
 
    --------------------
    -- Set_Value_Name --
@@ -2119,6 +2147,16 @@ package body GNATLLVM.GLValue is
       if Get_Value_Kind (VV) = Constant_Expr_Value_Kind then
          VV := Get_Operand (VV, 0);
          VE := Convert_Aggregate_Constant (VE, Global_Get_Value_Type (VV));
+      end if;
+
+      --  If this is a bit-packed array that has the reverse storage order
+      --  and is implemented as an integer, each load and store swaps its
+      --  bytes, so we have to do that here too.
+
+      if Relationship (V) = Reference and then Is_Data (Expr)
+        and then Is_Reverse_SSO_Modular_PAT (Full_Etype (Related_Type (V)))
+      then
+         VE := Reverse_Scalar_Bytes (VE, Related_Type (V), True);
       end if;
 
       --  If the types of VE and VV have the same layout, convert VE

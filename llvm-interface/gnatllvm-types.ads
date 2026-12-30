@@ -261,6 +261,50 @@ package GNATLLVM.Types is
    is
      (Get_Fullest_View (Designated_Type (TE)));
 
+   function Has_Reverse_SSO (TE : Void_Or_Type_Kind_Id) return Boolean is
+     ((Is_Record_Type (TE) or else Is_Array_Type (TE))
+        and then Reverse_Storage_Order (TE));
+   --  True if TE is a record or array type whose scalar components are
+   --  stored with the opposite of the target's byte order
+
+   function Is_Reverse_SSO_Modular_PAT
+     (TE : Void_Or_Type_Kind_Id) return Boolean
+   is
+     (Is_Packed_Array_Impl_Type (TE) and then Is_Modular_Integer_Type (TE)
+        and then Reverse_Storage_Order (Full_Original_Array_Type (TE)));
+   --  True if TE is the modular type that implements a bit-packed array
+   --  that has the reverse storage order. The front end does arithmetic
+   --  on values of such a type and expects us to swap the bytes of each
+   --  object of the type as a whole.
+
+   function Component_Bits_Reverse_SSO
+     (Comp_TE, Encl_TE : Void_Or_Type_Kind_Id) return Boolean
+   is
+     (if   Is_Packed_Array_Impl_Type (Comp_TE)
+             and then Is_Modular_Integer_Type (Comp_TE)
+      then Is_Reverse_SSO_Modular_PAT (Comp_TE)
+      else Has_Reverse_SSO (Encl_TE));
+   --  True if a component of type Comp_TE in an object of the record or
+   --  array type Encl_TE is located with the reverse numbering of bits
+   --  (and bytes). This is the property of Encl_TE except for a modular
+   --  packed array type, which carries the order of its own array type.
+
+   function Is_Complex_Record (TE : Void_Or_Type_Kind_Id) return Boolean is
+     (Is_Record_Type (TE)
+        and then Has_Complex_Representation (Full_Base_Type (TE)));
+   --  True if TE is a record type to which pragma Complex_Representation
+   --  applies. Such a type is a pair of floating-point values, which,
+   --  like GCC, we treat as a scalar as far as storage order goes.
+
+   function Component_Has_Reverse_SSO
+     (Comp_TE, Encl_TE : Void_Or_Type_Kind_Id) return Boolean
+   is
+     ((Is_Scalar_Type (Comp_TE) or else Is_Complex_Record (Comp_TE))
+        and then Component_Bits_Reverse_SSO (Comp_TE, Encl_TE));
+   --  True if a component of type Comp_TE in an object of the record or
+   --  array type Encl_TE is a scalar that we have to byte-swap when we
+   --  load or store it.
+
    function Full_Scope (E : Entity_Id) return Entity_Id is
      (Get_Fullest_View (Scope (E)))
      with Pre => Present (E), Post => Present (Full_Scope'Result);

@@ -40,7 +40,8 @@ What only GCC can do doesn't apply to GNAT LLVM:
   and `results.txt` says what was left out.
 - Tests that require something that only GCC has, such as `strub`, are
   `UNSUPPORTED`. So are those for which GNAT LLVM says that it doesn't support
-  a feature: reverse storage order, and convention C++.
+  a feature: convention C++, and reverse storage order for a type it can't
+  swap the bytes of (the x86 extended floating-point type, as with GCC).
 
 Results
 -------

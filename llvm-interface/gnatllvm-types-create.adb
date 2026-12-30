@@ -528,18 +528,54 @@ package body GNATLLVM.Types.Create is
          Check_OK_For_Atomic_Type (GT, TE);
       end if;
 
-      --  If this type requests a reversed storage order, let the user
-      --  know that we don't support that.
+      --  If this type requests a reversed storage order and we're
+      --  generating C, let the user know that we don't support that.
 
       if ((Ekind (TE) in Record_Kind | Array_Kind
           and then Reverse_Storage_Order (TE))
           or else (Is_Packed_Array_Impl_Type (TE)
                    and then Reverse_Storage_Order
                               (Full_Original_Array_Type (TE))))
-        and then not GNAT_Mode
+        and then Emit_C and then not GNAT_Mode
       then
          Error_Msg_NE
            ("reverse storage order for & not supported by 'L'L'V'M", TE, TE);
+      end if;
+
+      --  Like GCC, we don't support the reverse storage order for the
+      --  x86 extended floating-point type, where only some of the bytes
+      --  of an object are those of the value.
+
+      if Has_Reverse_SSO (TE) and then Is_Base_Type (TE) and then not Emit_C
+        and then Ekind (TE) in E_Record_Type | E_Array_Type
+      then
+         declare
+            function Is_Extended (CT : Type_Kind_Id) return Boolean is
+              (Is_Floating_Point_Type (CT)
+                 and then Get_Type_Kind (Default_GL_Type (CT)) =
+                            X86_FP80_Type_Kind);
+
+            Msg : constant String :=
+              "reverse storage order for & not supported by 'L'L'V'M";
+            F   : Opt_Record_Field_Kind_Id;
+
+         begin
+            if Is_Array_Type (TE) then
+               if Is_Extended (Full_Component_Type (TE)) then
+                  Error_Msg_NE (Msg, TE, Full_Component_Type (TE));
+               end if;
+            else
+               F := First_Component_Or_Discriminant (TE);
+
+               while Present (F) loop
+                  if Is_Extended (Full_Etype (F)) then
+                     Error_Msg_NE (Msg, F, Full_Etype (F));
+                  end if;
+
+                  Next_Component_Or_Discriminant (F);
+               end loop;
+            end if;
+         end;
       end if;
 
       --  Back-annotate sizes and alignments if not already set. Be sure

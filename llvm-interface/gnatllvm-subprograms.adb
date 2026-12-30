@@ -2840,7 +2840,12 @@ package body GNATLLVM.Subprograms is
                      --  If we have to make a copy, do so. Also set up a
                      --  writeback if we have to.
 
+                     --  We also need a copy if this is a scalar that's
+                     --  stored in the reverse storage order since the
+                     --  subprogram wouldn't know to swap its bytes.
+
                      if Misaligned_Copy_Required (LHS, Actual, Param, False)
+                       or else Reverse_SSO (LHS)
                        or else Has_SM_Copy_From (LHS)
                        or else (Ekind (Param) /= E_In_Parameter
                                   and then Has_SM_Copy_To (LHS))

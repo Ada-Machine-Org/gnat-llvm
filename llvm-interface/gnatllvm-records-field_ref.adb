@@ -117,6 +117,40 @@ package body GNATLLVM.Records.Field_Ref is
 
    end Selector_Field;
 
+   function Field_Bits_Reverse_SSO (F : Record_Field_Kind_Id) return Boolean
+   is
+     (Component_Bits_Reverse_SSO (Full_Etype (F), Full_Scope (F)));
+   --  True if the bits of F are numbered, and its bytes ordered, in the
+   --  opposite way to the one of the target
+
+   function Field_Has_Reverse_SSO (F : Record_Field_Kind_Id) return Boolean is
+     (Component_Has_Reverse_SSO (Full_Etype (F), Full_Scope (F)));
+   --  True if F is a scalar that's stored with the opposite of the
+   --  target's byte order
+
+   function Byte_Swap_Bits (V : GL_Value) return GL_Value is
+     (G_From (Build_Byte_Swap (IR_Builder, +V), V))
+     with Pre => Present (V), Post => Present (Byte_Swap_Bits'Result);
+   --  V is an integer that we're using to operate on the bytes that
+   --  contain a bitfield. Reverse the order of those bytes.
+
+   function Bitfield_Shift
+     (BRD : Bitfield_Ref_Desc; Our_Bits : ULL) return ULL
+   is
+     (if   BRD.Rev and then not Bytes_Big_Endian
+      then Our_Bits - BRD.Offset - BRD.Size else BRD.Offset);
+   --  Return the number of bits that the bitfield described by BRD is
+   --  shifted left in an integer of Our_Bits bits that contains it. If
+   --  the storage order is the reverse one, that's the integer after
+   --  its bytes have been swapped, and if that makes it the big-endian
+   --  one, the first bit of the bitfield is the most significant one.
+
+   function Has_Reverse_SSO_Image (GT : GL_Type) return Boolean is
+     (Has_Reverse_SSO (Full_Etype (GT)) and then not Bytes_Big_Endian);
+   --  True if GT is a composite type where the first bit in an object
+   --  is the most significant bit of the integer that we get by
+   --  swapping the bytes of the object.
+
    -------------------------
    -- Record_Field_Offset --
    -------------------------
@@ -189,7 +223,11 @@ package body GNATLLVM.Records.Field_Ref is
          Result :=
            GEP (SSI_GL_Type, G_Is_Ref (V, SSI_GL_Type), (1 => Offset));
          Set_Alignment (Result, Nat'Min (Alignment (V), Alignment (Offset)));
-         return G_Is_Ref (Result, F_GT);
+         Result := G_Is_Ref (Result, F_GT);
+         Set_Reverse_SSO (Result,
+                          Field_Has_Reverse_SSO (Our_Field)
+                            or else Reverse_SSO (V));
+         return Result;
       end if;
 
       --  Get the primitive form of V and make sure that it's not a fat or
@@ -229,6 +267,16 @@ package body GNATLLVM.Records.Field_Ref is
          Result, Result_MD,
          (1 => Const_Null_32, 2 => Const_Int_32 (ULL (FI.Field_Ordinal))));
 
+      --  If this is a scalar that's stored in the reverse storage order,
+      --  say so, so that Load and Store swap its bytes. We don't do that
+      --  for a bitfield since we do the swap where we extract the bits.
+      --  It's the same if the record is itself such a "scalar", which
+      --  is the case for one with a complex representation.
+
+      Set_Reverse_SSO (Result,
+                       not Is_Bitfield (Field)
+                         and then (Field_Has_Reverse_SSO (Our_Field)
+                                     or else Reverse_SSO (V)));
       Maybe_Initialize_TBAA_For_Field (Result, Field, F_GT);
       return Result;
 
@@ -382,6 +430,13 @@ package body GNATLLVM.Records.Field_Ref is
          Result := Extract_Value_To_Relationship
            (F_GT, V, Field_Ordinal (F),
             (if Is_Bitfield (F) then Unknown else Data));
+
+         --  The scalars inside the value of a record are just as they'd
+         --  be in memory, so we may have to swap bytes here.
+
+         if not Is_Bitfield (F) and then Field_Has_Reverse_SSO (F) then
+            Result := Reverse_Scalar_Bytes (Result, False);
+         end if;
       else
          Result := Record_Field_Offset
            (Get (V, Any_Reference, For_LHS => True), F);
@@ -404,7 +459,7 @@ package body GNATLLVM.Records.Field_Ref is
       elsif Is_Bitfield (F) then
          Result := Build_Bitfield_Load
            (Normalize ((Result, Field_Type (F), +Field_Bit_Offset (F),
-                        +Esize (F))),
+                        +Esize (F), Field_Bits_Reverse_SSO (F))),
             LHS);
       end if;
 
@@ -483,7 +538,8 @@ package body GNATLLVM.Records.Field_Ref is
                New_Inner : constant GL_Value :=
                  Build_Bitfield_Store
                    (RHS_Cvt, Normalize ((Inner_LHS, Field_Type (F),
-                                         +Field_Bit_Offset (F), +Esize (F))));
+                                         +Field_Bit_Offset (F), +Esize (F),
+                                         Field_Bits_Reverse_SSO (F))));
             begin
                return Insert_Value (LHS, New_Inner, Idx);
             end;
@@ -496,7 +552,8 @@ package body GNATLLVM.Records.Field_Ref is
                Build_Bitfield_Store
                  (RHS_Cvt, Normalize
                     ((Record_Field_Offset (LHS_For_Access, F),
-                     Field_Type (F), +Field_Bit_Offset (F), +Esize (F))));
+                     Field_Type (F), +Field_Bit_Offset (F), +Esize (F),
+                     Field_Bits_Reverse_SSO (F))));
                return LHS_For_Access;
             end;
          end if;
@@ -511,7 +568,13 @@ package body GNATLLVM.Records.Field_Ref is
 
       else
          if Is_Data (LHS) then
-            Result := Insert_Value (LHS, Get (RHS_Cvt, Data), unsigned (Idx));
+            Result := Get (RHS_Cvt, Data);
+
+            if Field_Has_Reverse_SSO (F) then
+               Result := Reverse_Scalar_Bytes (Result, True);
+            end if;
+
+            Result := Insert_Value (LHS, Result, unsigned (Idx));
          else
             Emit_Assignment (Record_Field_Offset (LHS, F), Empty,
                              (if   Is_Unconstrained_Record (F_GT) then RHS
@@ -612,6 +675,7 @@ package body GNATLLVM.Records.Field_Ref is
       GT            : GL_Type;
       Result        : GL_Value;
       Size          : ULL;
+      Rev           : Boolean;
 
    begin
       --  Skip conversions. Record all record and arrays references in our
@@ -736,16 +800,23 @@ package body GNATLLVM.Records.Field_Ref is
       if Nkind (N) = N_Selected_Component then
          GT   := Field_Type (Selector_Field (N));
          Size := +Esize (Selector_Field (N));
+         Rev  := Field_Bits_Reverse_SSO (Selector_Field (N));
       else
          pragma Assert (Nkind (N) = N_Indexed_Component);
 
          Size := +Component_Size (Full_Etype (Prefix (N)));
          GT   := Full_Component_GL_Type (Full_Etype (Prefix (N)));
+         Rev  := Component_Bits_Reverse_SSO (Full_Etype (GT),
+                                             Full_Etype (Prefix (N)));
       end if;
 
-      --  Finally, return all the needed information to desscribe the access
+      --  Finally, return all the needed information to desscribe the access.
+      --  The storage order is the one of the innermost object. When it's
+      --  nested in an object that has a different one, the front end
+      --  has verified that it starts at a byte boundary, so it doesn't
+      --  matter in which direction we count the bits up to there.
 
-      return Normalize ((Result, GT, Bit_Offset, Size));
+      return Normalize ((Result, GT, Bit_Offset, Size, Rev));
 
    end Collect_Mixed_Bitfield;
 
@@ -764,6 +835,7 @@ package body GNATLLVM.Records.Field_Ref is
       Our_Bits    : constant ULL     :=
         (if   Is_Reference (BRD.LHS) then Needed_Bits
          else Get_Type_Size (BRD.LHS));
+      Shift       : constant ULL     := Bitfield_Shift (BRD, Our_Bits);
       Result      : GL_Value         := BRD.LHS;
 
    begin
@@ -801,11 +873,17 @@ package body GNATLLVM.Records.Field_Ref is
                Result := Get (Result, Unknown);
             end if;
 
+            --  If the bytes are in the reverse storage order, swap them
+
+            if BRD.Rev then
+               Result := Byte_Swap_Bits (Result);
+            end if;
+
             --  Now shift and truncate, if necessary
 
-            if First_Bit /= 0 then
+            if Shift /= 0 then
                Result := L_Shr (Result,
-                                G (Const_Int (+MD, First_Bit, False), F_GT, MD,
+                                G (Const_Int (+MD, Shift, False), F_GT, MD,
                                    Unknown));
             end if;
 
@@ -894,11 +972,36 @@ package body GNATLLVM.Records.Field_Ref is
             Memory         : constant GL_Value :=
               (if   Present (LHS) then LHS
                else Allocate_For_Type (F_GT));
-            Mem_As_Int_Ptr : constant GL_Value :=
+            Mem_As_Int_Ptr : GL_Value          :=
               G_Is_Relationship (Memory, F_GT, Reference_To_Unknown,
                                 Unknown_MD => Type_Of (Related_Type (Result)));
 
          begin
+            --  If this structure has the reverse storage order, its
+            --  first bit is the most significant bit of its first byte,
+            --  so we have to shift the bits there and swap the bytes.
+
+            if Has_Reverse_SSO_Image (F_GT) then
+               declare
+                  Bits : constant ULL     := Byte_Align (Num_Bits);
+                  MD   : constant MD_Type := Int_Ty (Bits);
+
+               begin
+                  Result := Z_Ext_To_Relationship (Result, MD, Unknown);
+
+                  if Bits /= Num_Bits then
+                     Result := Shl (Result,
+                                    G (Const_Int (+MD, Bits - Num_Bits, False),
+                                       F_GT, MD, Unknown));
+                  end if;
+
+                  Result         := Byte_Swap_Bits (Result);
+                  Mem_As_Int_Ptr :=
+                    G_Is_Relationship (Memory, F_GT, Reference_To_Unknown,
+                                       Unknown_MD => MD);
+               end;
+            end if;
+
             Store (Result, Mem_As_Int_Ptr);
             return Memory;
          end;
@@ -940,8 +1043,17 @@ package body GNATLLVM.Records.Field_Ref is
       elsif not Is_Integer_Type (F_GT) and then not Is_Enumeration_Type (F_GT)
       then
          if Is_Nonsymbolic_Constant (New_RHS) then
-            New_RHS := G (Convert_Aggregate_Constant (+New_RHS, +F_MD),
-                          F_GT, F_MD, Unknown);
+            declare
+               Cst_MD : constant MD_Type :=
+                 (if   Has_Reverse_SSO_Image (F_GT)
+                  then Int_Ty (Byte_Align (F_Bits)) else F_MD);
+               --  If the bits we want aren't the low-order ones, we need
+               --  all the bytes of the constant.
+
+            begin
+               New_RHS := G (Convert_Aggregate_Constant (+New_RHS, +Cst_MD),
+                             F_GT, Cst_MD, Unknown);
+            end;
          else
             New_RHS := Get (New_RHS, Reference, For_LHS => True);
             New_RHS := G_Is_Relationship (New_RHS, F_GT, Reference_To_Unknown,
@@ -971,6 +1083,26 @@ package body GNATLLVM.Records.Field_Ref is
          New_RHS := Load (New_RHS);
       end if;
 
+      --  If this is a structure that has the reverse storage order, its
+      --  first bit is the most significant bit of its first byte, so we
+      --  have to swap the bytes and shift the bits down from there.
+
+      if Has_Reverse_SSO_Image (F_GT) then
+         declare
+            MD   : constant MD_Type := Type_Of (New_RHS);
+            Bits : constant ULL     := ULL (Int_Bits (MD));
+
+         begin
+            New_RHS := Byte_Swap_Bits (New_RHS);
+
+            if Bits > Num_Bits then
+               New_RHS := L_Shr (New_RHS,
+                                 G (Const_Int (+MD, Bits - Num_Bits, False),
+                                    F_GT, MD, Unknown));
+            end if;
+         end;
+      end if;
+
       --  Truncate to exactly Num_Bits.  For the non-byte-aligned path above
       --  this emits trunc iW->iN, forcing SelectionDAG to mask the upper
       --  bits.  For the byte-aligned path it is a no-op.
@@ -987,7 +1119,8 @@ package body GNATLLVM.Records.Field_Ref is
             Orig_MD     : constant MD_Type  := Type_Of (BRD.LHS);
             MD          : constant MD_Type  := Int_Ty (Our_Bits);
             Shift_Count : constant GL_Value :=
-              G (Const_Int (+MD, First_Bit, False), F_GT, MD, Unknown);
+              G (Const_Int (+MD, Bitfield_Shift (BRD, Our_Bits), False),
+                 F_GT, MD, Unknown);
             Ones        : constant GL_Value :=
               Z_Ext_To_Relationship (G (Const_Ones (+New_F_MD), F_GT,
                                         New_F_MD, Unknown),
@@ -1020,6 +1153,12 @@ package body GNATLLVM.Records.Field_Ref is
                          Unknown);
             end if;
 
+            --  If the bytes are in the reverse storage order, swap them
+
+            if BRD.Rev then
+               LHS := Byte_Swap_Bits (LHS);
+            end if;
+
             --  If the value we're inserting is the same as the mask (which
             --  will occur when setting a boolean True, we don't need to
             --  do the masking.
@@ -1028,9 +1167,14 @@ package body GNATLLVM.Records.Field_Ref is
                LHS := Build_And (LHS, Build_Not (Mask));
             end if;
 
-            --  Now "or" in the new data
+            --  Now "or" in the new data and put the bytes back in their
+            --  order.
 
             LHS := Build_Or (LHS, Shifted_RHS);
+
+            if BRD.Rev then
+               LHS := Byte_Swap_Bits (LHS);
+            end if;
 
             --  If we had a reference, store the data back. Otherwise, return
             --  the new contents of the bitfield field, possibly converted
