@@ -1,8 +1,53 @@
 diff --git a/llvm/lib/Target/Xtensa/XtensaRegisterInfo.cpp b/llvm/lib/Target/Xtensa/XtensaRegisterInfo.cpp
-index 700c6b60f..77d9fd116 100644
+index 700c6b60f..3316bbafe 100644
 --- a/llvm/lib/Target/Xtensa/XtensaRegisterInfo.cpp
 +++ b/llvm/lib/Target/Xtensa/XtensaRegisterInfo.cpp
-@@ -184,34 +184,28 @@ bool XtensaRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
+@@ -116,6 +116,19 @@ bool XtensaRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
+ 
+   bool Valid = Xtensa::isValidAddrOffsetForOpcode(MI.getOpcode(), Offset);
+ 
++  // Take the registers of SPILL_BOOL together. With a virtual one for the
++  // address, which gets its register later, both could be saved in the same
++  // emergency slot.
++  Register TempAR, AddrAR;
++  if (MI.getOpcode() == Xtensa::SPILL_BOOL) {
++    TempAR = RS->scavengeRegisterBackwards(Xtensa::ARRegClass, II, false, 0);
++    RS->setRegUsed(TempAR);
++    if (!Valid) {
++      AddrAR = RS->scavengeRegisterBackwards(Xtensa::ARRegClass, II, false, 0);
++      RS->setRegUsed(AddrAR);
++    }
++  }
++
+   // If MI is not a debug value, make sure Offset fits in the 16-bit immediate
+   // field.
+   if (!MI.isDebugValue() && !Valid) {
+@@ -126,7 +139,12 @@ bool XtensaRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
+     const XtensaInstrInfo &TII = *static_cast<const XtensaInstrInfo *>(
+         MBB.getParent()->getSubtarget().getInstrInfo());
+ 
+-    TII.loadImmediate(MBB, II, &Reg, Offset);
++    if (AddrAR) {
++      Reg = AddrAR;
++      TII.buildLoadImmediate(MBB, II, Reg, Offset);
++    } else {
++      TII.loadImmediate(MBB, II, &Reg, Offset);
++    }
+     BuildMI(MBB, II, DL, TII.get(ADD), Reg)
+         .addReg(FrameReg)
+         .addReg(Reg, RegState::Kill);
+@@ -144,10 +162,6 @@ bool XtensaRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
+ 
+   switch (MI.getOpcode()) {
+   case Xtensa::SPILL_BOOL: {
+-    Register TempAR =
+-        RS->scavengeRegisterBackwards(Xtensa::ARRegClass, II, false, 0);
+-    RS->setRegUsed(TempAR);
+-
+     BuildMI(MBB, II, DL, TII.get(Xtensa::RSR), TempAR).addReg(Xtensa::BREG);
+     MachineOperand &Breg = MI.getOperand(0);
+     unsigned RegNo = Breg.getReg().id() - BRegBase;
+@@ -184,34 +198,28 @@ bool XtensaRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
          .addReg(FrameReg, getKillRegState(IsKill))
          .addImm(Offset);
  
@@ -50,10 +95,10 @@ index 700c6b60f..77d9fd116 100644
          .addReg(Xtensa::BREG, RegState::Define)
 diff --git a/llvm/test/CodeGen/Xtensa/spill-bool.mir b/llvm/test/CodeGen/Xtensa/spill-bool.mir
 new file mode 100644
-index 000000000..be54cc4eb
+index 000000000..3a0329b7b
 --- /dev/null
 +++ b/llvm/test/CodeGen/Xtensa/spill-bool.mir
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,46 @@
 +# RUN: llc -mtriple=xtensa -mcpu=esp32 -run-pass=prologepilog -o - %s | FileCheck %s
 +#
 +# Restoring a boolean register changes only its own bit of BR. For b0 to b9 it
@@ -77,4 +122,26 @@ index 000000000..be54cc4eb
 +    ; CHECK-NEXT:  WSR {{.*}}[[BR]]
 +    $b13 = RESTORE_BOOL %stack.0, 0, implicit-def $breg
 +    RETW_N implicit $a0, implicit $b13
++...
++---
++# The two registers that saving a boolean register needs, saved in two slots
++name:            save_far
++tracksRegLiveness: true
++stack:
++  - { id: 0, size: 4, alignment: 4 }
++  - { id: 1, size: 3000, alignment: 4 }
++body: |
++  bb.0:
++    liveins: $a2, $a3, $a4, $a5, $a6, $a7, $a8, $a9, $a10, $a11, $a12, $a13, $a14, $a15, $b2
++    ; CHECK-LABEL: name: save_far
++    ; CHECK:       S32I killed $a8, $sp, [[SLOT1:[0-9]+]]
++    ; CHECK-NEXT:  S32I killed $a9, $sp, [[SLOT2:[0-9]+]]
++    ; CHECK:       $a9 = ADD $sp, killed $a9
++    ; CHECK-NEXT:  $a8 = RSR $breg
++    ; CHECK-NEXT:  $a8 = EXTUI $a8, 2, 1
++    ; CHECK-NEXT:  S8I killed $a8, killed $a9, 0
++    ; CHECK-NEXT:  $a8 = L32I $sp, [[SLOT1]] ::
++    ; CHECK-NEXT:  $a9 = L32I $sp, [[SLOT2]] ::
++    SPILL_BOOL $b2, %stack.0, 0
++    RETW_N implicit $a0, implicit $a2, implicit $a3, implicit $a4, implicit $a5, implicit $a6, implicit $a7, implicit $a8, implicit $a9, implicit $a10, implicit $a11, implicit $a12, implicit $a13, implicit $a14, implicit $a15
 +...

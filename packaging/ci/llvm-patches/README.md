@@ -94,6 +94,10 @@ for `b12` to `b15` cleared all other bits. It only concerns the ESP32 and
 ESP32-S3, where the results of floating-point comparisons are in these
 registers.
 
+Saving one far from the stack pointer needs two registers. If none was free,
+both were put aside in the same place, and one of them came back with the value
+of the other.
+
 ### LLVM's own tests
 
 All of LLVM 21.1.8's tests for Xtensa pass; 0002 and 0004 update their text
