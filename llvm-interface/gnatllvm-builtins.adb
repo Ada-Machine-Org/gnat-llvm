@@ -1384,7 +1384,9 @@ package body GNATLLVM.Builtins is
               Fn_Ty
                 ((1 => Size_MD),
                  (if Emit_C then Void_Ptr_MD else Address_MD)),
-              (if Emit_C then A_Char_GL_Type else Address_GL_Type));
+              (if Emit_C then A_Char_GL_Type else Address_GL_Type),
+              Can_Throw => True);
+         --  Raises Storage_Error if there is no memory left
       end if;
 
       return Default_Alloc_Fn;
@@ -1403,7 +1405,9 @@ package body GNATLLVM.Builtins is
               Fn_Ty
                 ((1 => (if Emit_C then Void_Ptr_MD else Address_MD)),
                  Void_Ty),
-              Void_GL_Type);
+              Void_GL_Type,
+              Can_Throw => True);
+         --  A runtime may check the pointer and raise Program_Error
       end if;
 
       return Default_Free_Fn;
