@@ -1,0 +1,80 @@
+diff --git a/llvm/lib/Target/Xtensa/XtensaRegisterInfo.cpp b/llvm/lib/Target/Xtensa/XtensaRegisterInfo.cpp
+index 700c6b60f..77d9fd116 100644
+--- a/llvm/lib/Target/Xtensa/XtensaRegisterInfo.cpp
++++ b/llvm/lib/Target/Xtensa/XtensaRegisterInfo.cpp
+@@ -184,34 +184,28 @@ bool XtensaRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
+         .addReg(FrameReg, getKillRegState(IsKill))
+         .addImm(Offset);
+ 
+-    BuildMI(MBB, II, DL, TII.get(Xtensa::EXTUI), SrcAR)
+-        .addReg(SrcAR)
+-        .addImm(0)
+-        .addImm(1);
+-
++    // Change this bit of BR only: BR ^= (BR ^ (Src << RegNo)) & (1 << RegNo)
++    BuildMI(MBB, II, DL, TII.get(Xtensa::MOVI), MaskAR).addImm(1);
+     if (RegNo != 0) {
+       BuildMI(MBB, II, DL, TII.get(Xtensa::SLLI), SrcAR)
+           .addReg(SrcAR)
+           .addImm(RegNo);
+-    }
+-
+-    BuildMI(MBB, II, DL, TII.get(Xtensa::RSR), BRegAR).addReg(Xtensa::BREG);
+-
+-    unsigned Mask = ~(1 << RegNo) & 0x3ff;
+-    BuildMI(MBB, II, DL, TII.get(Xtensa::MOVI), MaskAR)
+-        .addImm(RegNo < 12 ? Mask : 1);
+-    if (RegNo >= 12) {
+       BuildMI(MBB, II, DL, TII.get(Xtensa::SLLI), MaskAR)
+           .addReg(MaskAR)
+           .addImm(RegNo);
+     }
+-    BuildMI(MBB, II, DL, TII.get(Xtensa::AND), BRegAR)
+-        .addReg(BRegAR)
+-        .addReg(MaskAR);
+ 
+-    BuildMI(MBB, II, DL, TII.get(Xtensa::OR), BRegAR)
++    BuildMI(MBB, II, DL, TII.get(Xtensa::RSR), BRegAR).addReg(Xtensa::BREG);
++
++    BuildMI(MBB, II, DL, TII.get(Xtensa::XOR), SrcAR)
+         .addReg(SrcAR)
+         .addReg(BRegAR);
++    BuildMI(MBB, II, DL, TII.get(Xtensa::AND), SrcAR)
++        .addReg(SrcAR)
++        .addReg(MaskAR);
++    BuildMI(MBB, II, DL, TII.get(Xtensa::XOR), BRegAR)
++        .addReg(BRegAR)
++        .addReg(SrcAR);
+ 
+     BuildMI(MBB, II, DL, TII.get(Xtensa::WSR))
+         .addReg(Xtensa::BREG, RegState::Define)
+diff --git a/llvm/test/CodeGen/Xtensa/spill-bool.mir b/llvm/test/CodeGen/Xtensa/spill-bool.mir
+new file mode 100644
+index 000000000..be54cc4eb
+--- /dev/null
++++ b/llvm/test/CodeGen/Xtensa/spill-bool.mir
+@@ -0,0 +1,24 @@
++# RUN: llc -mtriple=xtensa -mcpu=esp32 -run-pass=prologepilog -o - %s | FileCheck %s
++#
++# Restoring a boolean register changes only its own bit of BR. For b0 to b9 it
++# cleared b10 to b15 as well, and for b12 to b15 all other bits.
++---
++name:            restore
++tracksRegLiveness: true
++stack:
++  - { id: 0, size: 4, alignment: 4 }
++body: |
++  bb.0:
++    ; CHECK-LABEL: name: restore
++    ; CHECK:       [[SRC:\$a[0-9]+]] = L8UI
++    ; CHECK-NEXT:  [[MASK:\$a[0-9]+]] = MOVI 1
++    ; CHECK-NEXT:  [[SRC]] = SLLI [[SRC]], 13
++    ; CHECK-NEXT:  [[MASK]] = SLLI [[MASK]], 13
++    ; CHECK-NEXT:  [[BR:\$a[0-9]+]] = RSR
++    ; CHECK-NEXT:  [[SRC]] = XOR [[SRC]], [[BR]]
++    ; CHECK-NEXT:  [[SRC]] = AND [[SRC]], [[MASK]]
++    ; CHECK-NEXT:  [[BR]] = XOR [[BR]], [[SRC]]
++    ; CHECK-NEXT:  WSR {{.*}}[[BR]]
++    $b13 = RESTORE_BOOL %stack.0, 0, implicit-def $breg
++    RETW_N implicit $a0, implicit $b13
++...

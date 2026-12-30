@@ -86,6 +86,14 @@ LLVM's `main` have the same faults (as of 2026-12-30):
   in memory from a function with an object of dynamic size left the stack
   pointer at a multiple of 4. `__BIGGEST_ALIGNMENT__` is 16 as in GCC.
 
+## 0005-xtensa-boolean-registers.patch
+
+Ours as well. A boolean register that is restored from the stack is one bit of
+`BR`, but the code to restore `b0` to `b9` also cleared `b10` to `b15`, and that
+for `b12` to `b15` cleared all other bits. It only concerns the ESP32 and
+ESP32-S3, where the results of floating-point comparisons are in these
+registers.
+
 ### LLVM's own tests
 
 All of LLVM 21.1.8's tests for Xtensa pass; 0002 and 0004 update their text
