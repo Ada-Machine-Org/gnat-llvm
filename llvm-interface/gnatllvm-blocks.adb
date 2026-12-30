@@ -332,6 +332,9 @@ package body GNATLLVM.Blocks is
    --  branch or return that the caller emits next. The caller must restore
    --  the current funclet afterwards.
 
+   procedure Save_Stack_Pointer (Block : Block_Stack_Level);
+   --  Likewise to the visible one, but for Block and not the innermost block
+
    procedure Emit_Handlers (Block : Block_Stack_Level);
    --  Generate the parts of a block at level Block used for exception
    --  handling, including at end procs and exception handlers. This
@@ -534,7 +537,12 @@ package body GNATLLVM.Blocks is
    ------------------------
 
    procedure Save_Stack_Pointer is
-      BI : Block_Info renames Block_Stack.Table (Block_Stack.Last);
+   begin
+      Save_Stack_Pointer (Block_Stack.Last);
+   end Save_Stack_Pointer;
+
+   procedure Save_Stack_Pointer (Block : Block_Stack_Level) is
+      BI     : Block_Info renames Block_Stack.Table (Block);
       Our_BB : constant Basic_Block_T := Get_Insert_Block;
 
    begin
@@ -542,8 +550,7 @@ package body GNATLLVM.Blocks is
       --  stack, and we're not generating C, produce a stack save at the
       --  start of the block.
 
-      if No (BI.Stack_Save) and then Block_Stack.Last > 1 and then not Emit_C
-      then
+      if No (BI.Stack_Save) and then Block > 1 and then not Emit_C then
          Set_Current_Position (BI.Starting_Position);
          BI.Stack_Save := Call (Get_Stack_Save_Fn, (1 .. 0 => <>));
          Position_Builder_At_End (Our_BB);
@@ -1510,6 +1517,10 @@ package body GNATLLVM.Blocks is
 
       Initialize_Predefines;
 
+      if Present (BI.EH_List) then
+         Save_Stack_Pointer (Block);
+      end if;
+
       --  If somebody asked for landing pad, make one and set it as
       --  needing cleanup if it does.
 
@@ -1660,6 +1671,17 @@ package body GNATLLVM.Blocks is
             if No (Get_Last_Instruction (Clauses.Table (J).BB)) then
                Position_Builder_At_End (Clauses.Table (J).BB);
                Set_Debug_Pos_At_Node (Clauses.Table (J).Handler);
+
+               --  The exception has left inner blocks without the code at
+               --  their end that frees their objects of dynamic size. Those
+               --  are no longer needed: the cleanups are done. If the
+               --  subprogram turns out to have no such objects, the wrapper
+               --  deletes this.
+
+               if Present (BI.Stack_Save) then
+                  Call (Get_Stack_Restore_Fn, (1 => BI.Stack_Save));
+               end if;
+
                Push_Block;
 
                declare

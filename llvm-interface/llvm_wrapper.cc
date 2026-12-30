@@ -1444,48 +1444,145 @@ static void add_wasm_stack_check(Function &F) {
   Bld.CreateUnreachable();
 }
 
-/* In a function with an object of dynamic size, most targets lower the stack
-   pointer for the arguments of a call that don't fit into registers, and raise
-   it again behind the call.  If the call unwinds to a landing pad of the same
-   function, the second part is left out: every exception that is handled in a
-   loop makes the stack grow.  So save the stack pointer before each invoke,
-   and restore it at the landing pad.  This is done after the optimizer, which
-   would otherwise move code between the two, and can add more such functions
-   by inlining.  */
+/* Whether F has a call that needs so much of the stack for its arguments that
+   ARM doesn't reserve the space in the frame, but moves the stack pointer
+   around each call of the function.  The limits are 510 bytes for Thumb-1 and
+   2047 for the others; the size here is a rough one, so stay well below.  */
+
+static bool moves_stack_for_calls(const Function &F) {
+  Triple T(F.getParent()->getTargetTriple());
+  if (!T.isARM() && !T.isThumb())
+    return false;
+
+  const DataLayout &DL = F.getDataLayout();
+  for (const Instruction &I : instructions(F))
+    if (auto *C = dyn_cast<CallBase>(&I)) {
+      uint64_t Size = 0;
+      for (unsigned N = 0; N < C->arg_size(); N++) {
+        Type *Ty = C->isByValArgument(N) ? C->getParamByValType(N)
+                                         : C->getArgOperand(N)->getType();
+        if (Ty->isSized())
+          Size += alignTo(DL.getTypeAllocSize(Ty).getKnownMinValue(), 8);
+      }
+      if (Size >= 256)
+        return true;
+    }
+  return false;
+}
+
+/* If a function moves the stack pointer for the arguments of a call, because
+   it has an object of dynamic size or because there are many of them, it moves
+   it back behind the call.  If the call unwinds to a landing pad of the same
+   function, that second part is left out: every exception that is handled in a
+   loop makes the stack grow, and ARM even addresses its objects wrongly.  So
+   keep the stack pointer that belongs to each place of the function in a
+   variable, and load it at the landing pads.
+
+   The variable is volatile and in memory, not a value that is live at the
+   invokes: with exceptions from signal handlers, an instruction between two
+   invokes can lead to the landing pad too, and a register would have another
+   use there.  For the same reason, a stack pointer that the front end saved
+   for the end of a block or for a handler gets a variable.
+
+   This is done after the optimizer, which would otherwise move code between
+   the parts, and can add more such functions by inlining.  */
 
 static void restore_stack_at_landing_pads(Function &F) {
-  bool Dynamic = false;
   SmallVector<LandingPadInst *, 8> Pads;
+  SmallVector<Instruction *, 8> Moves;
+  SmallVector<IntrinsicInst *, 8> Saves, Restores;
 
   for (Instruction &I : instructions(F)) {
-    if (auto *A = dyn_cast<AllocaInst>(&I))
-      Dynamic |= !A->isStaticAlloca();
-    else if (auto *L = dyn_cast<LandingPadInst>(&I))
+    if (auto *A = dyn_cast<AllocaInst>(&I)) {
+      if (!A->isStaticAlloca())
+        Moves.push_back(A);
+    } else if (auto *L = dyn_cast<LandingPadInst>(&I))
       Pads.push_back(L);
+    else if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+      if (II->getIntrinsicID() == Intrinsic::stacksave)
+        Saves.push_back(II);
+      else if (II->getIntrinsicID() == Intrinsic::stackrestore)
+        Restores.push_back(II);
+    }
   }
-  if (!Dynamic)
+  bool Dynamic = !Moves.empty();
+
+  /* Without objects of dynamic size, there's nothing to restore, but the code
+     generator would set up a frame pointer for it.  */
+
+  if (!Dynamic) {
+    for (IntrinsicInst *R : Restores)
+      if (auto *S = dyn_cast<IntrinsicInst>(R->getArgOperand(0)))
+        if (S->getIntrinsicID() == Intrinsic::stacksave)
+          R->eraseFromParent();
+    for (IntrinsicInst *S : Saves)
+      if (S->use_empty())
+        S->eraseFromParent();
+  }
+
+  if (Pads.empty() || (!Dynamic && !moves_stack_for_calls(F)))
     return;
+
+  BasicBlock &Entry = F.getEntryBlock();
+  PointerType *PtrTy =
+      PointerType::get(F.getContext(), F.getDataLayout().getAllocaAddrSpace());
+  auto New_Variable = [&](const char *Name) {
+    return IRBuilder<>(&Entry, Entry.begin())
+        .CreateAlloca(PtrTy, nullptr, Name);
+  };
+  auto Next = [](Instruction *I) { return std::next(I->getIterator()); };
+
+  if (Dynamic)
+    for (IntrinsicInst *S : Saves) {
+      SmallVector<IntrinsicInst *, 4> Users;
+      for (User *U : S->users())
+        if (auto *R = dyn_cast<IntrinsicInst>(U))
+          if (R->getIntrinsicID() == Intrinsic::stackrestore)
+            Users.push_back(R);
+      if (Users.empty())
+        continue;
+
+      AllocaInst *Block_SP = New_Variable("block.stack");
+      IRBuilder<>(S->getParent(), Next(S)).CreateStore(S, Block_SP, true);
+      for (IntrinsicInst *R : Users)
+        R->setArgOperand(0, IRBuilder<>(R).CreateLoad(PtrTy, Block_SP, true));
+    }
+
+  AllocaInst *Current = New_Variable("current.stack");
+  auto Note = [&](BasicBlock *BB, BasicBlock::iterator Where) {
+    IRBuilder<> Bld(BB, Where);
+    Bld.CreateStore(Bld.CreateStackSave(), Current, true);
+  };
+
+  for (Instruction *A : Moves)
+    Note(A->getParent(), Next(A));
+  if (Dynamic)
+    for (IntrinsicInst *R : Restores)
+      Note(R->getParent(), Next(R));
+
+  /* At the entry behind the static objects, but before the first of dynamic
+     size, which has its own.  */
+
+  BasicBlock::iterator Start = Entry.begin();
+  while (auto *A = dyn_cast<AllocaInst>(&*Start)) {
+    if (!A->isStaticAlloca())
+      break;
+    ++Start;
+  }
+  Note(&Entry, Start);
 
   for (LandingPadInst *Pad : Pads) {
     BasicBlock *BB = Pad->getParent();
-    SmallVector<BasicBlock *, 8> Preds(predecessors(BB));
-    if (Preds.empty())
-      continue;
-
-    SmallVector<Value *, 8> Saved;
-    for (BasicBlock *Pred : Preds)
-      Saved.push_back(IRBuilder<>(Pred->getTerminator()).CreateStackSave());
-
-    Value *SP = Saved[0];
-    if (Preds.size() > 1) {
-      PHINode *Phi = IRBuilder<>(BB, BB->begin())
-                         .CreatePHI(SP->getType(), Preds.size(), "stack");
-      for (unsigned I = 0; I < Preds.size(); I++)
-        Phi->addIncoming(Saved[I], Preds[I]);
-      SP = Phi;
-    }
-    IRBuilder<>(BB, BB->getFirstInsertionPt()).CreateStackRestore(SP);
+    IRBuilder<> Bld(BB, BB->getFirstInsertionPt());
+    Bld.CreateStackRestore(Bld.CreateLoad(PtrTy, Current, true));
   }
+
+  /* The variable must be addressed from the frame pointer, as the stack pointer
+     is still wrong when it's loaded.  An object of dynamic size has the same
+     effect.  */
+
+  if (!Dynamic)
+    F.addFnAttr("frame-pointer", "all");
 }
 
 static bool g_non_call_exceptions = false;
