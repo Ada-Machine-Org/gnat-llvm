@@ -1592,6 +1592,88 @@ package body GNATLLVM.Builtins is
       return Set_Address_Fn;
    end Get_Set_Address_Fn;
 
+   --------------
+   -- Size_Add --
+   --------------
+
+   function Size_Add (LHS, RHS : GL_Value) return GL_Value is
+   begin
+      --  A constant operation tells us whether it overflowed
+
+      if not Saturate_Sizes
+        or else (Is_Constant (LHS) and then Is_Constant (RHS))
+        or else Is_Const_0 (LHS) or else Is_Const_0 (RHS)
+      then
+         return LHS + RHS;
+      else
+         return Mark_Overflowed
+           (Call_Intrinsic ("llvm.uadd.sat", (1 => LHS, 2 => RHS)),
+            Overflowed (LHS) or else Overflowed (RHS));
+      end if;
+   end Size_Add;
+
+   --------------
+   -- Size_Mul --
+   --------------
+
+   function Size_Mul (LHS, RHS : GL_Value) return GL_Value is
+      GT : constant GL_Type := Related_Type (LHS);
+
+   begin
+      --  This is also used for the bounds of a type whose size we want.
+      --  They're of other types.
+
+      if not Saturate_Sizes
+        or else Full_Etype (GT) /= Full_Etype (Size_GL_Type)
+        or else (Is_Constant (LHS) and then Is_Constant (RHS))
+        or else Is_Const_0 (LHS) or else Is_Const_0 (RHS)
+        or else Is_Const_1 (LHS) or else Is_Const_1 (RHS)
+      then
+         return LHS * RHS;
+      else
+         declare
+            Func   : constant GL_Value :=
+              Build_Intrinsic ("llvm.umul.with.overflow", GT,
+                               (1 => Type_Of (GT)));
+            Fn_Ret : constant GL_Value :=
+              Call_Relationship (Func, (1 => LHS, 2 => RHS),
+                                 Boolean_And_Data);
+
+         begin
+            return Mark_Overflowed
+              (Build_Select (Get (Fn_Ret, Boolean_Data), Const_Ones (GT),
+                             Get (Fn_Ret, Data)),
+               Overflowed (LHS) or else Overflowed (RHS));
+         end;
+      end if;
+   end Size_Mul;
+
+   -------------
+   -- To_Size --
+   -------------
+
+   function To_Size (V : GL_Value) return GL_Value is
+      Result : constant GL_Value := Convert (V, Size_GL_Type);
+
+   begin
+      if not Saturate_Sizes
+        or else Get_Scalar_Size (Type_Of (Related_Type (V))) <=
+                Get_Scalar_Size (Size_T)
+      then
+         return Result;
+      else
+         --  If V is a constant, this is one too, and Overflowed says that it
+         --  isn't the value of V.
+
+         return Mark_Overflowed
+           (Build_Select
+              (I_Cmp (Int_UGT, V,
+                      Convert (Const_Ones (Size_GL_Type), Related_Type (V))),
+               Const_Ones (Size_GL_Type), Result),
+            Overflowed (V) or else Overflowed (Result));
+      end if;
+   end To_Size;
+
    ----------------
    -- Initialize --
    ----------------

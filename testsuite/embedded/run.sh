@@ -3,6 +3,7 @@
 #    - every access to a device register is one load or store of 32 bits
 #    - the switches for the instruction set reach the back end
 #    - Long_Float has the attributes of the type that it is
+#    - only the allocation of what can be huge has a check of the size
 #
 #  Environment:
 #    GNAT_LLVM     directory with llvm-gcc (default: ../../llvm-interface/bin)
@@ -89,4 +90,16 @@ compiles --target=avr-unknown-unknown -mcpu=atmega328p \
 "$bin/llvm-gcc" --target=avr-unknown-unknown -mcpu=atmega328p -S \
    "$here/avr_float.ads" -o avr_float.s
 result $? "Long_Float on AVR"
+
+for target in "avr-unknown-unknown -mcpu=atmega2560" \
+              "thumbv7em-none-eabihf -mcpu=cortex-m4"; do
+  read -ra switches <<< "--target=$target"
+  "$bin/llvm-gcc" "${switches[@]}" -O1 -S "$here/alloc_check.ads" \
+     -o alloc_check.s &&
+  awk '/^new_/ { name = $1 } /^\.Lfunc_end/ { name = "" }
+       name && /__gnat_malloc/ { calls++ }
+       name && /__gnat_rcheck_SE_Object_Too_Large/ { checks = checks name }
+       END { exit !(calls == 2 && checks == "new_row:") }' alloc_check.s
+  result $? "size check $target"
+done
 exit $failed
