@@ -1606,9 +1606,19 @@ package body GNATLLVM.Builtins is
       then
          return LHS + RHS;
       else
-         return Mark_Overflowed
-           (Call_Intrinsic ("llvm.uadd.sat", (1 => LHS, 2 => RHS)),
-            Overflowed (LHS) or else Overflowed (RHS));
+         --  The type of LHS isn't primitive if it asks for overflow marks
+
+         declare
+            GT   : constant GL_Type  := Related_Type (LHS);
+            Func : constant GL_Value :=
+              Build_Intrinsic ("llvm.uadd.sat", Primitive_GL_Type (GT),
+                               (1 => Type_Of (GT)));
+
+         begin
+            return Mark_Overflowed
+              (G_Is (Call (Func, (1 => LHS, 2 => RHS)), GT),
+               Overflowed (LHS) or else Overflowed (RHS));
+         end;
       end if;
    end Size_Add;
 
@@ -1633,8 +1643,8 @@ package body GNATLLVM.Builtins is
       else
          declare
             Func   : constant GL_Value :=
-              Build_Intrinsic ("llvm.umul.with.overflow", GT,
-                               (1 => Type_Of (GT)));
+              Build_Intrinsic ("llvm.umul.with.overflow",
+                               Primitive_GL_Type (GT), (1 => Type_Of (GT)));
             Fn_Ret : constant GL_Value :=
               Call_Relationship (Func, (1 => LHS, 2 => RHS),
                                  Boolean_And_Data);
@@ -1642,7 +1652,7 @@ package body GNATLLVM.Builtins is
          begin
             return Mark_Overflowed
               (Build_Select (Get (Fn_Ret, Boolean_Data), Const_Ones (GT),
-                             Get (Fn_Ret, Data)),
+                             G_Is (Get (Fn_Ret, Data), GT)),
                Overflowed (LHS) or else Overflowed (RHS));
          end;
       end if;
