@@ -708,6 +708,29 @@ package GNATLLVM.Instructions is
                   and then Present (C_New),
           Post => Present (Atomic_Cmp_Xchg'Result);
 
+   function Reverse_Scalar_Bytes
+     (V         : Value_T;
+      GT        : GL_Type;
+      For_Store : Boolean;
+      Justified : Boolean := False) return Value_T
+     with Pre  => Present (V) and then Present (GT),
+          Post => Present (Reverse_Scalar_Bytes'Result);
+   --  V is data of type GT that we've read from a location that has the
+   --  reverse scalar storage order or, if For_Store, that we're about to
+   --  write into one. Return the value with its bytes swapped. If GT is
+   --  the modular type of a bit-packed array or if Justified, the value
+   --  is a field of RM_Size bits that starts at the first bit of the
+   --  location, so also account for that being the most significant
+   --  bit when the bytes are in the big-endian order. We leave alone
+   --  anything that's not a scalar, such as an access value.
+
+   function Reverse_Scalar_Bytes
+     (V         : GL_Value;
+      For_Store : Boolean;
+      Justified : Boolean := False) return GL_Value
+     with Pre  => Is_Data (V),
+          Post => Is_Data (Reverse_Scalar_Bytes'Result);
+
    function Extract_Value
      (GT    : GL_Type;
       Arg   : GL_Value;

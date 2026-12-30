@@ -37,9 +37,14 @@ package GNATLLVM.Records.Field_Ref is
       GT     : GL_Type;
       Offset : ULL;
       Size   : ULL;
+      Rev    : Boolean;
    end record;
+   --  Rev is True if the bitfield is in an object that has the reverse
+   --  scalar storage order. In that case, Offset counts bits in the
+   --  opposite direction within each byte and the bytes of the field are
+   --  in the opposite order.
 
-   No_BRD : Bitfield_Ref_Desc := (No_GL_Value, No_GL_Type, 0, 0);
+   No_BRD : Bitfield_Ref_Desc := (No_GL_Value, No_GL_Type, 0, 0, False);
    function Present (BRD : Bitfield_Ref_Desc) return Boolean is
      (Present (BRD.LHS));
    function No      (BRD : Bitfield_Ref_Desc) return Boolean is

@@ -353,6 +353,11 @@ package GNATLLVM.GLValue is
       Is_Atomic            : Boolean;
       --  Set when this value represents an atomic object or type
 
+      Reverse_SSO          : Boolean;
+      --  Set when this value is a reference to a scalar component of a
+      --  record or array type that has the reverse scalar storage order,
+      --  so that Load and Store have to swap its bytes.
+
       Overflowed           : Boolean;
       --  Set when an arithmetic operation overflowed. This is propagated
       --  on further arithmetic or conversions. When we're ready to post an
@@ -424,6 +429,7 @@ package GNATLLVM.GLValue is
       Is_Pristine  => False,
       Is_Volatile  => False,
       Is_Atomic    => False,
+      Reverse_SSO  => False,
       Overflowed   => False,
       Aliases_All  => False,
       SM_Object    => Empty,
@@ -475,6 +481,9 @@ package GNATLLVM.GLValue is
      with Pre => Present (V);
 
    function Is_Atomic    (V : GL_Value)  return Boolean    is (V.Is_Atomic)
+     with Pre => Present (V);
+
+   function Reverse_SSO  (V : GL_Value)  return Boolean    is (V.Reverse_SSO)
      with Pre => Present (V);
 
    function Overflowed   (V : GL_Value)  return Boolean    is (V.Overflowed)
@@ -588,6 +597,7 @@ package GNATLLVM.GLValue is
       Is_Pristine : Boolean           := False;
       Is_Volatile : Boolean           := False;
       Is_Atomic   : Boolean           := False;
+      Reverse_SSO : Boolean           := False;
       Overflowed  : Boolean           := False;
       Aliases_All : Boolean           := False;
       SM_Object   : Opt_E_Variable_Id := Empty;
@@ -607,6 +617,7 @@ package GNATLLVM.GLValue is
          Is_Pristine => Is_Pristine (GV),
          Is_Volatile => Is_Volatile (GV),
          Is_Atomic   => Is_Atomic   (GV),
+         Reverse_SSO => Reverse_SSO (GV),
          Overflowed  => Overflowed  (GV),
          Aliases_All => Aliases_All (GV),
          SM_Object   => SM_Object   (GV),
@@ -702,6 +713,7 @@ package GNATLLVM.GLValue is
       Is_Pristine : Boolean           := False;
       Is_Volatile : Boolean           := False;
       Is_Atomic   : Boolean           := False;
+      Reverse_SSO : Boolean           := False;
       Overflowed  : Boolean           := False;
       Aliases_All : Boolean           := False;
       SM_Object   : Opt_E_Variable_Id := Empty;
@@ -713,6 +725,7 @@ package GNATLLVM.GLValue is
          Is_Pristine => Is_Pristine,
          Is_Volatile => Is_Volatile,
          Is_Atomic   => Is_Atomic,
+         Reverse_SSO => Reverse_SSO,
          Overflowed  => Overflowed,
          Aliases_All => Aliases_All,
          SM_Object   => SM_Object,
@@ -731,6 +744,7 @@ package GNATLLVM.GLValue is
              Is_Pristine => Is_Pristine (GV),
              Is_Volatile => Is_Volatile (GV),
              Is_Atomic   => Is_Atomic   (GV),
+             Reverse_SSO => Reverse_SSO (GV),
              Overflowed  => Overflowed  (GV),
              Aliases_All => Aliases_All (GV),
              SM_Object   => SM_Object   (GV),
@@ -789,6 +803,14 @@ package GNATLLVM.GLValue is
    procedure Mark_Atomic (V : in out GL_Value; Flag : Boolean := True)
      with Pre => Present (V), Post => not Flag or else Is_Atomic (V), Inline;
    --  If Flag is true, mark V as atomic
+
+   procedure Set_Reverse_SSO (V : in out GL_Value; Flag : Boolean)
+     with Pre => Present (V), Inline;
+   --  Say whether V is a reference to a scalar that's stored in the
+   --  reverse scalar storage order. Unlike the flags above, this one
+   --  describes only the location itself, so we set it rather than
+   --  accumulate it and it's always false for something that isn't a
+   --  reference.
 
    procedure Mark_Overflowed (V : in out GL_Value; Flag : Boolean := True)
      with Pre => Present (V), Post => not Flag or else Overflowed (V), Inline;

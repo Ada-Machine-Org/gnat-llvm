@@ -6,7 +6,6 @@
 #  UNSUPPORTED NUMBER REASON is how many tests are unsupported for that reason.
 #  If there are more, something that worked no longer does.
 
-UNSUPPORTED 366 reverse storage order
 UNSUPPORTED  16 needs strub
 UNSUPPORTED   2 convention C++
 UNSUPPORTED   1 only for *-*-solaris2.*

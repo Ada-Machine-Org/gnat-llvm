@@ -474,6 +474,15 @@ package body GNATLLVM.Exprs is
                      Elements (J) :=
                        Const_Int (Elmt_GT,
                                   ULL (Get_String_Char (Str_Id, Nat (J))));
+
+                     --  The scalars inside the value of an array are just
+                     --  as they'd be in memory, so we may have to swap
+                     --  bytes here.
+
+                     if Component_Has_Reverse_SSO (Elmt_GT, GT) then
+                        Elements (J) :=
+                          Reverse_Scalar_Bytes (Elements (J), True);
+                     end if;
                   end loop;
 
                   V := Const_Array (Elements.all, Prim_GT, 1);
@@ -1877,10 +1886,15 @@ package body GNATLLVM.Exprs is
       --  copy the wrong amount of data, so don't do this optimization
       --  in that case.
 
-      elsif (No (E) or else (Is_Loadable_Type (Full_GL_Type (E))
-                             and then Full_GL_Type (E) = Related_Type (Dest)))
-        and then Is_Loadable_Type (Src_GT)
-        and then not Is_Class_Wide_Equivalent_Type (Dest_GT)
+      --  We also have to load and store if the bytes of the source or of
+      --  the destination are in the reverse storage order, which is only
+      --  the case here for the two parts of a complex number.
+
+      elsif ((No (E) or else (Is_Loadable_Type (Full_GL_Type (E))
+                              and then Full_GL_Type (E) = Related_Type (Dest)))
+             and then Is_Loadable_Type (Src_GT)
+             and then not Is_Class_Wide_Equivalent_Type (Dest_GT))
+        or else Reverse_SSO (Dest) or else Reverse_SSO (Src)
       then
          Src := Get (Src, (if Src_R = Bounds_And_Data then Src_R else Data));
 
