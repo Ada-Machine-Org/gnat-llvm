@@ -5,6 +5,7 @@
 # Build/test results directories
 alis.list
 obj
+obj-wasi
 
 # Imported sources
 acats

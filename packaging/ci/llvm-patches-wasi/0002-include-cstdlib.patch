@@ -1,0 +1,13 @@
+Include <cstdlib> for abort. The libc++ of wasi-sdk 34 no longer does it by
+the way.
+
+--- a/llvm/lib/Support/CrashRecoveryContext.cpp
++++ b/llvm/lib/Support/CrashRecoveryContext.cpp
+@@ -12,6 +12,7 @@
+ #include "llvm/Support/ExitCodes.h"
+ #include "llvm/Support/Signals.h"
+ #include "llvm/Support/thread.h"
++#include <cstdlib>
+ #include <cassert>
+ #if !defined(__wasi__)
+ #include <csignal>
