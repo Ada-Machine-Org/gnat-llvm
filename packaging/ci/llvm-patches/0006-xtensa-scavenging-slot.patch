@@ -1,0 +1,96 @@
+diff --git a/llvm/lib/Target/Xtensa/XtensaFrameLowering.cpp b/llvm/lib/Target/Xtensa/XtensaFrameLowering.cpp
+index ea29a7ce6..abf4cab10 100644
+--- a/llvm/lib/Target/Xtensa/XtensaFrameLowering.cpp
++++ b/llvm/lib/Target/Xtensa/XtensaFrameLowering.cpp
+@@ -77,6 +77,14 @@ void XtensaFrameLowering::emitPrologue(MachineFunction &MF,
+         break;
+       }
+ 
++  // An emergency slot can be used from here on only: without the flag, the
++  // scavenger could save a register before the stack pointer is set, that is
++  // into the frame of the caller, and read it back from another address.
++  auto MarkFrameSetup = [&]() {
++    for (MachineInstr &MI : make_range(MBB.begin(), MBBI))
++      MI.setFlag(MachineInstr::FrameSetup);
++  };
++
+   if (STI.isWindowedABI()) {
+     StackSize += 32;
+     if (MaxAlignment > 16)
+@@ -153,6 +161,7 @@ void XtensaFrameLowering::emitPrologue(MachineFunction &MF,
+       BuildMI(MBB, MBBI, DL, TII.get(TargetOpcode::CFI_INSTRUCTION))
+           .addCFIIndex(CFIIndex);
+     }
++    MarkFrameSetup();
+   } else {
+     // No need to allocate space on the stack.
+     if (StackSize == 0 && !MFI.adjustsStack())
+@@ -160,6 +169,7 @@ void XtensaFrameLowering::emitPrologue(MachineFunction &MF,
+ 
+     // Adjust stack.
+     TII.adjustStackPtr(SP, -StackSize, MBB, MBBI);
++    MarkFrameSetup();
+ 
+     // emit ".cfi_def_cfa_offset StackSize"
+     unsigned CFIIndex =
+@@ -424,7 +434,15 @@ void XtensaFrameLowering::processFunctionBeforeFrameFinalized(
+   auto *XtensaFI = MF.getInfo<XtensaMachineFunctionInfo>();
+   unsigned ScavSlotsNum = 0;
+ 
+-  if (!isInt<12>(MaxSPOffset))
++  // Arguments in memory are above the frame of this function.
++  uint64_t MaxArgOffset = 0;
++  for (int I = MFI.getObjectIndexBegin(); I < 0; ++I)
++    MaxArgOffset = std::max<int64_t>(
++        MaxArgOffset, MFI.getObjectOffset(I) + MFI.getObjectSize(I));
++
++  // The offset of a load or store is up to 255 for a byte, 510 for a half word
++  // and 1020 for a word. An address behind that needs a register.
++  if (MaxSPOffset + MaxArgOffset > STACK_SIZE_THRESHOLD)
+     ScavSlotsNum = 1;
+ 
+   // Far branches over 18-bit offset require a spill slot for scratch register.
+diff --git a/llvm/test/CodeGen/Xtensa/scavenge-frame.mir b/llvm/test/CodeGen/Xtensa/scavenge-frame.mir
+new file mode 100644
+index 000000000..3e5405186
+--- /dev/null
++++ b/llvm/test/CodeGen/Xtensa/scavenge-frame.mir
+@@ -0,0 +1,38 @@
++# RUN: llc -mtriple=xtensa -mattr=+density -run-pass=prologepilog %s -o - | FileCheck %s -check-prefix=CALL0
++# RUN: llc -mtriple=xtensa -mattr=+density,+windowed -run-pass=prologepilog %s -o - | FileCheck %s -check-prefix=WINDOWED
++# The offset of a byte in the frame can be up to 255. Behind that the address
++# needs a register, and with none free a place to save one, also if the frame
++# is far smaller than 2 KB. It has to be saved after the stack pointer is set.
++---
++name:            store_byte
++tracksRegLiveness: true
++stack:
++  - { id: 0, size: 1, alignment: 1 }
++  - { id: 1, size: 300, alignment: 4 }
++body: |
++  bb.0:
++    liveins: $a2, $a3, $a4, $a5, $a6, $a7, $a12, $a13, $a14, $a15
++    ; CALL0-LABEL: name: store_byte
++    ; CALL0-NOT:       S32I
++    ; CALL0:           $sp = frame-setup OR
++    ; CALL0:           S32I killed $[[R:a[0-9]+]], $sp, [[SLOT:[0-9]+]]
++    ; CALL0:           $[[R]] = MOVI
++    ; CALL0-NEXT:      $[[R]] = ADD $sp, killed $[[R]]
++    ; CALL0-NEXT:      S8I $a2, killed $[[R]], 0
++    ; CALL0-NEXT:      $[[R]] = L32I $sp, [[SLOT]]
++    ; WINDOWED-LABEL: name: store_byte
++    ; WINDOWED-NOT:    S32I
++    ; WINDOWED:        frame-setup ENTRY
++    ; WINDOWED:        S32I killed $[[R:a[0-9]+]], $sp, [[SLOT:[0-9]+]]
++    ; WINDOWED:        $[[R]] = MOVI
++    ; WINDOWED-NEXT:   $[[R]] = ADD $sp, killed $[[R]]
++    ; WINDOWED-NEXT:   S8I $a2, killed $[[R]], 0
++    ; WINDOWED-NEXT:   $[[R]] = L32I $sp, [[SLOT]]
++    $a8 = MOVI 8
++    $a9 = MOVI 9
++    $a10 = MOVI 10
++    $a11 = MOVI 11
++    S8I $a2, %stack.0, 0
++    KILL $a3, $a4, $a5, $a6, $a7, $a8, $a9, $a10, $a11, $a12, $a13, $a14, $a15
++    RET implicit $a0, implicit $a2
++...

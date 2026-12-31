@@ -15,6 +15,7 @@
 -- of the license.                                                          --
 ------------------------------------------------------------------------------
 
+with Checks;   use Checks;
 with Errout;   use Errout;
 with Get_Targ; use Get_Targ;
 with Nlists;   use Nlists;
@@ -82,6 +83,29 @@ package body GNATLLVM.Types is
           Post => Present (Get_Alloc_Size_In_Bytes'Result);
    --  Like Get_Type_Size_In_Bytes, but used for the size to be allocated,
    --  so we include the size of the bounds in some array cases.
+
+   function Largest_Allocation (For_Pool : Boolean) return ULL;
+   --  The largest size, in bytes, that we ask for. If an address has 32 bits,
+   --  that's 3.5 gigabytes, as the front end has it for arrays. A storage
+   --  pool, and the secondary stack, take a signed size, so it's half as much
+   --  for them. Either way, they can add an alignment without an overflow.
+
+   function Is_Too_Large (Size : GL_Value; Limit : ULL) return Boolean is
+     (Overflowed (Size)
+        or else (Is_A_Constant_Int (Size)
+                   and then Get_Const_Int_Value_ULL (Size) > Limit))
+     with Pre => Present (Size);
+   --  Return True if we know now that Size is larger than Limit
+
+   function Size_May_Wrap
+     (GT       : GL_Type;
+      Alloc_GT : GL_Type;
+      Limit    : ULL;
+      Max_Size : Boolean) return Boolean
+     with Pre => Present (GT) and then Present (Alloc_GT);
+   --  Return True if we have to check, at run time, that an object to be
+   --  allocated isn't larger than Limit. This is so if its size isn't known,
+   --  unless its type can't have such an object or checks are suppressed.
 
    function Get_Alloc_Alignment
      (GT       : GL_Type;
@@ -738,6 +762,41 @@ package body GNATLLVM.Types is
          Num_Elts := Build_Max (Num_Elts, Size_Const_Int (1));
       end if;
 
+      --  If the size of the object may not be representable, what we'd get is
+      --  a small object, so raise Storage_Error. An object that is merely
+      --  larger than the stack is a matter of stack checking, see below.
+
+      if Present (N)
+        and then Size_May_Wrap (GT, A_GT, Largest_Allocation (False), Max_Size)
+      then
+         declare
+            Size : GL_Value;
+
+         begin
+            Saturate_Sizes := True;
+            Size           := Get_Alloc_Size_In_Bytes (GT, A_GT, Value);
+            Saturate_Sizes := False;
+
+            if Is_Too_Large (Size, Largest_Allocation (False)) then
+
+               --  An array of components without a size is not
+
+               if Get_Type_Size (Element_GT) /= ULL (0) then
+                  Error_Msg_N
+                    ("??Storage_Error will be raised at run time!", N);
+                  Emit_Raise_Call (N, SE_Object_Too_Large);
+                  return Get_Undef_Ref (GT);
+               end if;
+
+            elsif not Is_Constant (Size) then
+               Emit_Raise_Call_If
+                 (I_Cmp (Int_UGT, Size,
+                         Size_Const_Int (Largest_Allocation (False))),
+                  N, SE_Object_Too_Large);
+            end if;
+         end;
+      end if;
+
       --  Check that we aren't trying to allocate too much memory. Raise
       --  Storage_Error if so. We don't try to support local exception
       --  labels and -fstack-check at the same time. The divide below
@@ -855,11 +914,27 @@ package body GNATLLVM.Types is
          then  Emit (Expr) else No_GL_Value);
       Align   : constant Nat      := Get_Alloc_Alignment (GT, A_GT, E);
       Align_V : constant GL_Value := Size_Const_Int (ULL (Align));
-      Size    : GL_Value          :=
-        Get_Alloc_Size_In_Bytes (GT, A_GT, Value, Max_Size);
+      Limit   : constant ULL      := Largest_Allocation (Present (Proc));
+      Check   : constant Boolean  :=
+        Present (N) and then Size_May_Wrap (GT, A_GT, Limit, Max_Size);
+      Size    : GL_Value;
       Result  : GL_Value;
 
    begin
+      --  If the object can be too large for any memory, compute a size that
+      --  shows it, and raise Storage_Error if it is.
+
+      Saturate_Sizes := Check;
+      Size           := Get_Alloc_Size_In_Bytes (GT, A_GT, Value, Max_Size);
+      Saturate_Sizes := False;
+
+      if Check and then Is_Too_Large (Size, Limit) then
+         Size := Mark_Overflowed (Size);
+      elsif Check and then not Is_Constant (Size) then
+         Emit_Raise_Call_If (I_Cmp (Int_UGT, Size, Size_Const_Int (Limit)),
+                             N, SE_Object_Too_Large);
+      end if;
+
       --  Size may be an unsigned type, but some of the allocators take a
       --  signed type. For consistency, convert it to a signed type with
       --  overflow checking. We'll test for overflow below.
@@ -1476,13 +1551,103 @@ package body GNATLLVM.Types is
       --  for unconstrained itself.
 
       if Is_Unconstrained_Array (GT) or else Type_Needs_Bounds (GT) then
-         Size := Align_To_In_Bytes (Size + Get_Bound_Size_In_Bytes (GT),
+         Size := Align_To_In_Bytes (Size_Add (Size,
+                                              Get_Bound_Size_In_Bytes (GT)),
                                     Get_Type_Alignment_In_Bytes (GT),
                                     To_Bytes (Get_Bound_Alignment (GT)));
       end if;
 
       return Size;
    end Get_Alloc_Size_In_Bytes;
+
+   ------------------------
+   -- Largest_Allocation --
+   ------------------------
+
+   function Largest_Allocation (For_Pool : Boolean) return ULL is
+      Half : constant ULL := 2 ** Natural (Get_Scalar_Size (Size_T) - 1);
+
+   begin
+      return (if For_Pool then Half / 8 * 7 else Half / 4 * 7);
+   end Largest_Allocation;
+
+   -------------------
+   -- Size_May_Wrap --
+   -------------------
+
+   function Size_May_Wrap
+     (GT       : GL_Type;
+      Alloc_GT : GL_Type;
+      Limit    : ULL;
+      Max_Size : Boolean) return Boolean
+   is
+      Size_GT  : constant GL_Type := GT_To_Use (GT, Alloc_GT);
+      Is_Array : constant Boolean := Is_Array_Type (Size_GT);
+      Full_GT  : constant GL_Type :=
+        (if   Is_Array
+              or else (Is_Record_Type (Size_GT)
+                         and then Has_Discriminants (Full_Etype (Size_GT))
+                         and then not Is_Class_Wide_Type
+                                        (Full_Etype (Size_GT)))
+         then Default_GL_Type (Full_Base_Type (Size_GT)) else Size_GT);
+      --  The largest object of a constrained subtype isn't known if its
+      --  bounds or discriminants aren't, but that of its base type may be.
+
+      Is_Unknown : Boolean;
+      Largest    : GL_Value;
+
+   begin
+      --  If we allocate the maximum size, it's a constant. If the size isn't
+      --  dynamic, its overflow is found at compile time. The front end says
+      --  only for the whole compilation whether checks are suppressed; that
+      --  permits us to omit this one, but doesn't require it.
+
+      if Max_Size or else Decls_Only or else Emit_C
+        or else not Is_Nonnative_Type (Size_GT)
+        or else Storage_Checks_Suppressed (Full_Etype (GT))
+      then
+         return False;
+      end if;
+
+      --  The size of an unconstrained array is always dynamic, so for an array
+      --  we have to ask for the largest one that its index types permit.
+
+      if Is_Array then
+         declare
+            Array_Size : constant IDS :=
+              Get_Array_Type_Size (Full_Etype (Full_GT), No_GL_Value,
+                                   Max_Size => True);
+
+         begin
+            Is_Unknown := not Is_Const (Array_Size);
+         end;
+      else
+         Is_Unknown := Is_Dynamic_Size (Full_GT, Max_Size => True,
+                                        Allow_Overflow => True);
+      end if;
+
+      if Is_Unknown then
+         return True;
+      end if;
+
+      Saturate_Sizes := True;
+      Largest        :=
+        (if   Is_Array
+         then Get_Array_Type_Size_In_Bytes (Full_Etype (Full_GT),
+                                            No_GL_Value, Max_Size => True)
+         else Get_Type_Size_In_Bytes (Full_GT, Max_Size => True));
+      Saturate_Sizes := False;
+
+      --  Leave more than enough for the bounds and the alignment
+
+      return not Is_A_Constant_Int (Largest)
+        or else Is_Too_Large
+                  (Largest,
+                   Limit -
+                     (if   Is_Array
+                      then To_Bytes (ULL (Get_Bound_Alignment (Full_GT)) * 8)
+                      else 0));
+   end Size_May_Wrap;
 
    -------------------------
    -- Get_Alloc_Alignment --

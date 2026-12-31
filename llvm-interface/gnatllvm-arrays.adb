@@ -23,6 +23,7 @@ with Snames;   use Snames;
 
 with GNATLLVM.Aliasing;      use GNATLLVM.Aliasing;
 with GNATLLVM.Arrays.Create; use GNATLLVM.Arrays.Create;
+with GNATLLVM.Builtins;      use GNATLLVM.Builtins;
 with GNATLLVM.Compile;       use GNATLLVM.Compile;
 with GNATLLVM.Conversions;   use GNATLLVM.Conversions;
 with GNATLLVM.DebugInfo;     use GNATLLVM.DebugInfo;
@@ -151,6 +152,8 @@ package body GNATLLVM.Arrays is
       with function  Overflowed        (V : Result)   return Boolean;
       with function  Related_Type      (V : Result)   return GL_Type;
       with function  To_Result         (V : GL_Value) return Result;
+      with function  Length_As_Size
+        (Length, Low, High : Result) return Result;
    package Size is
 
       function Bounds_To_Length
@@ -637,9 +640,10 @@ package body GNATLLVM.Arrays is
          --  than trying to find some suitable type, we use Size_Type,
          --  which will also make thing simpler for some of our callers.
 
-         return Convert (Bounds_To_Length (Low_Bound, High_Bound,
-                                           Array_Not_Superflat (TE, Dim)),
-                         Size_GL_Type);
+         return Length_As_Size
+           (Bounds_To_Length (Low_Bound, High_Bound,
+                              Array_Not_Superflat (TE, Dim)),
+            Low_Bound, High_Bound);
       end Get_Array_Length;
 
       ------------------------
@@ -683,6 +687,61 @@ package body GNATLLVM.Arrays is
 
    end Size;
 
+   --  Only the size in bytes is used for allocating memory, so that's the only
+   --  one for which we care about what isn't representable as a size.
+
+   function Convert_Length
+     (Length, Unused_Low, Unused_High : GL_Value) return GL_Value
+   is
+     (Convert (Length, Size_GL_Type));
+   function Convert_Length
+     (Length, Unused_Low, Unused_High : IDS) return IDS
+   is
+     (Convert (Length, Size_GL_Type));
+   function Convert_Length
+     (Length, Unused_Low, Unused_High : BA_Data) return BA_Data
+   is
+     (Convert (Length, Size_GL_Type));
+
+   function Saturate_Length
+     (Length, Low, High : GL_Value) return GL_Value;
+   --  Likewise, but with the largest size for a length that's larger, if
+   --  that's wanted.
+
+   ---------------------
+   -- Saturate_Length --
+   ---------------------
+
+   function Saturate_Length
+     (Length, Low, High : GL_Value) return GL_Value
+   is
+      Base_GT : constant GL_Type := Base_GL_Type (Related_Type (Low));
+      Uns_GT  : constant GL_Type := Unsigned_GL_Type (Base_GT);
+
+   begin
+      --  If Length was computed in a type that's wider than the index type,
+      --  it's right. Otherwise, it's zero for an array with all values of the
+      --  index type. So do the addition of one after we have a size. This
+      --  needs the comparison for each empty array, not just for a superflat
+      --  one.
+
+      if not Saturate_Sizes
+        or else Get_Scalar_Size (Wider_GL_Type (Base_GT)) >
+                Get_Scalar_Size (Base_GT)
+      then
+         return To_Size (Length);
+      end if;
+
+      return Build_Select
+        (C_If   =>
+           I_Cmp ((if Is_Unsigned_Type (Base_GT) then Int_UGT else Int_SGT),
+                  Convert (Low, Base_GT), Convert (High, Base_GT)),
+         C_Then => Size_Const_Int (0),
+         C_Else =>
+           Size_Add (To_Size (Convert (High, Uns_GT) - Convert (Low, Uns_GT)),
+                     Size_Const_Int (1)));
+   end Saturate_Length;
+
    --  Here we instantiate the size routines with functions that compute
    --  the LLVM value of size and make those visible to clients.
 
@@ -711,7 +770,8 @@ package body GNATLLVM.Arrays is
                 Overflowed         => Overflowed,
                 Related_Type       => Related_Type,
                 Undef              => Get_Undef,
-                To_Result          => To_Result);
+                To_Result          => To_Result,
+                Length_As_Size     => Convert_Length);
 
    function Bounds_To_Length
      (Low, High : GL_Value; Not_Superflat : Boolean := False) return GL_Value
@@ -761,7 +821,7 @@ package body GNATLLVM.Arrays is
                 I_Cmp              => I_Cmp,
                 "+"                => "+",
                 "-"                => "-",
-                "*"                => "*",
+                "*"                => Size_Mul,
                 "/"                => "/",
                 Neg                => Neg,
                 S_Div              => S_Div,
@@ -775,7 +835,8 @@ package body GNATLLVM.Arrays is
                 Overflowed         => Overflowed,
                 Related_Type       => Related_Type,
                 Undef              => Get_Undef,
-                To_Result          => To_Result);
+                To_Result          => To_Result,
+                Length_As_Size     => Saturate_Length);
 
    function Get_Array_Type_Size_In_Bytes
      (TE       : Array_Kind_Id;
@@ -811,7 +872,8 @@ package body GNATLLVM.Arrays is
                 Overflowed         => Overflowed,
                 Related_Type       => Related_Type,
                 Undef              => Undef,
-                To_Result          => To_Result);
+                To_Result          => To_Result,
+                Length_As_Size     => Convert_Length);
 
    function Get_Array_Type_Size
      (TE       : Array_Kind_Id;
@@ -847,7 +909,8 @@ package body GNATLLVM.Arrays is
                 Overflowed         => Overflowed,
                 Related_Type       => Related_Type,
                 Undef              => Undef,
-                To_Result          => To_Result);
+                To_Result          => To_Result,
+                Length_As_Size     => Convert_Length);
 
    function Get_Array_Type_Size
      (TE       : Array_Kind_Id;

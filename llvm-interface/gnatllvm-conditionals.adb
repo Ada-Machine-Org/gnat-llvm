@@ -420,10 +420,14 @@ package body GNATLLVM.Conditionals is
 
          --  Otherwise just do the normal comparison, but be sure to get the
          --  signedness from the original type, not the base type, unless
-         --  the two inputs are of different types.
+         --  the two inputs are of different types. If the base types are
+         --  unsigned, the comparison always is, even if a subtype with
+         --  dynamic bounds isn't marked as unsigned.
 
          return I_Cmp
            ((if   (Is_Unsigned_Type (Orig_LHS) and then LHS_GT = RHS_GT)
+                  or else (Is_Unsigned_Type (LHS)
+                             and then Is_Unsigned_Type (RHS))
                   or else Is_Access_Type (LHS)
              then Operation.Unsigned else Operation.Signed),
             LHS, RHS);

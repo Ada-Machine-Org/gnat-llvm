@@ -99,13 +99,17 @@ if [ -L "$LLVM_INTERFACE/lib/rts-native" ]; then
 fi
 
 #  Bundled LLVM tools: llvm-gcc links through clang, wasm32 through wasm-ld.
+#  Embedded targets have no other binutils: llvm-objcopy makes the flash
+#  image, the others show its size, symbols and code.
 if [ -n "$LLVM_PREFIX" ]; then
-   for t in clang lld llvm-ar; do
+   for t in clang lld llvm-ar llvm-objcopy llvm-objdump llvm-nm llvm-size \
+            llvm-readobj; do
       cp "$LLVM_PREFIX/bin/$t" "$STAGE/bin/"
    done
    ln -s lld "$STAGE/bin/wasm-ld"
    ln -s lld "$STAGE/bin/ld.lld"
    ln -s llvm-ar "$STAGE/bin/llvm-ranlib"
+   ln -s llvm-readobj "$STAGE/bin/llvm-readelf"
    #  clang's resource directory (builtin headers)
    cp -a "$LLVM_PREFIX/lib/clang" "$STAGE/lib/"
 fi

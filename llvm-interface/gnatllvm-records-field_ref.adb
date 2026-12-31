@@ -350,13 +350,16 @@ package body GNATLLVM.Records.Field_Ref is
       F      : constant Record_Field_Kind_Id :=
         Find_Matching_Field (R_TE, In_F);
       F_GT   : constant GL_Type              := Field_Type (F);
-      V      : GL_Value                      := To_Primitive (In_V);
+      V      : GL_Value                      :=
+        (if VFA then In_V else To_Primitive (In_V));
       Result : GL_Value;
 
    begin
       --  If V is Volatile_Full_Access, we have to try to load the full record
       --  into memory. If we did, and this is for an LHS, we also need to
-      --  set up a writeback.
+      --  set up a writeback. Do this before removing any padding: a record
+      --  whose components don't fill the object has a padded type and all of
+      --  the object must be accessed.
 
       if VFA then
          V  := Get (V, Object);
@@ -365,6 +368,8 @@ package body GNATLLVM.Records.Field_Ref is
             V := Get (V, Any_Reference, For_LHS => True);
             Add_Write_Back (In_V, Empty, V);
          end if;
+
+         V := To_Primitive (V);
       end if;
 
       --  If we have something in a data form and we're not requiring or
@@ -406,6 +411,17 @@ package body GNATLLVM.Records.Field_Ref is
            (Normalize ((Result, Field_Type (F), +Field_Bit_Offset (F),
                         +Esize (F))),
             LHS);
+
+         --  That gave us the value of the field, or a copy of it in memory.
+         --  If it's to be modified and we've made a copy of the full-access
+         --  object above, we need to put the modified field into that copy
+         --  before the copy is written back. Writebacks are done in the
+         --  reverse order.
+
+         if VFA and then For_LHS then
+            Result := Get (Result, Any_Reference, For_LHS => True);
+            Add_Write_Back (V, F, Result);
+         end if;
       end if;
 
       return Result;
@@ -461,6 +477,17 @@ package body GNATLLVM.Records.Field_Ref is
       --  If this is for a volatile full access object, load that object
 
       elsif VFA and then not Is_Data (LHS) then
+
+         --  If the components don't fill the object, its type is padded and
+         --  we must load and store all of it, but the field is in the
+         --  unpadded record. So update that part of a copy of the object.
+
+         if Is_Padded_GL_Type (LHS) then
+            LHS := Get (Get (LHS, Object), Any_Reference, For_LHS => True);
+            Build_Field_Store (To_Primitive (LHS), F, RHS);
+            return Get (LHS, Object);
+         end if;
+
          LHS := Get (To_Primitive (LHS), Object);
       end if;
 
@@ -538,7 +565,7 @@ package body GNATLLVM.Records.Field_Ref is
    begin
       --  If we have a value, copy it back into LHS
 
-      if Present (Result) then
+      if Present (Result) and then Result /= LHS then
          Emit_Assignment (LHS, Value => Result);
       end if;
    end Build_Field_Store;

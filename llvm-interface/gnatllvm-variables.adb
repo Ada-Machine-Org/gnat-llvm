@@ -1699,6 +1699,11 @@ package body GNATLLVM.Variables is
                   null;
             end case;
 
+            --  Not more than the target provides: AVR keeps nothing aligned
+            --  on the stack, and LLVM would believe what we say here.
+
+            Our_Align := Nat'Min (Our_Align, Max_Align);
+
             --  If this is larger than the previous alignment, use it
 
             if Our_Align > In_Align_Nat then

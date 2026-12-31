@@ -104,6 +104,26 @@ package GNATLLVM.Builtins is
      with Post => Present (Get_Set_Address_Fn'Result);
    --  Get function to set the address of a pointer
 
+   --  A size that is only known at run time is computed modulo 2 ** N. For
+   --  an object to be allocated that isn't good enough: the memory for a
+   --  huge object could turn out to be a few bytes. So we compute such a
+   --  size with arithmetic that stays at the largest value instead, which
+   --  is then easily recognized. This is only done on request since it
+   --  costs instructions and is of no use elsewhere.
+
+   Saturate_Sizes : Boolean := False;
+   --  True while we compute the size, in bytes, of memory to be allocated
+
+   function Size_Add (LHS, RHS : GL_Value) return GL_Value
+     with Pre => Present (LHS) and then Present (RHS);
+   function Size_Mul (LHS, RHS : GL_Value) return GL_Value
+     with Pre => Present (LHS) and then Present (RHS);
+   --  Add or multiply two sizes, see above
+
+   function To_Size (V : GL_Value) return GL_Value
+     with Pre => Present (V);
+   --  Convert V, which isn't negative, to Size_Type, see above
+
    procedure Initialize;
    --  Initialize module
 

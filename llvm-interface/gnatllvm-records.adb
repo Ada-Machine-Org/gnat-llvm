@@ -24,6 +24,7 @@ with Snames;     use Snames;
 with Sprint;     use Sprint;
 with Uintp.LLVM; use Uintp.LLVM;
 
+with GNATLLVM.Builtins;          use GNATLLVM.Builtins;
 with GNATLLVM.Compile;           use GNATLLVM.Compile;
 with GNATLLVM.Conditionals;      use GNATLLVM.Conditionals;
 with GNATLLVM.Conversions;       use GNATLLVM.Conversions;
@@ -1091,7 +1092,7 @@ package body GNATLLVM.Records is
                 No_Result               => No_GL_Value,
                 Bits_Per_Unit           => Our_BPU,
                 Size_Const_Int          => Size_Const_Int,
-                "+"                     => "+",
+                "+"                     => Size_Add,
                 "-"                     => "-",
                 Neg                     => Neg,
                 Build_And               => Build_And,
