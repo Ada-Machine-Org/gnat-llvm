@@ -49,7 +49,8 @@ step_sources () {
             gcc-16-arm-clang-raise-gcc gcc-16-android-arm-dorepr \
             gcc-16-android-abort-signal gcc-16-android-x86_64 \
             gcc-16-foreign-thread-tasks gcc-16-interrupt-server-end \
-            gcc-16-local-tagged-type-16-bit-address; do
+            gcc-16-local-tagged-type-16-bit-address \
+            gcc-16-task-stack-size-discriminant; do
       git -C "$LI/gcc" apply "$LI/patches/$p.patch"
    done
    ln -sfn gcc/gcc/ada "$LI/gnat_src"

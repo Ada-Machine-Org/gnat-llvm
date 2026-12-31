@@ -1,0 +1,129 @@
+diff --git a/gcc/ada/exp_ch9.adb b/gcc/ada/exp_ch9.adb
+index 2f5446e..314bb52 100644
+--- a/gcc/ada/exp_ch9.adb
++++ b/gcc/ada/exp_ch9.adb
+@@ -11564,6 +11564,12 @@ package body Exp_Ch9 is
+       Size_Decl  : Entity_Id;
+       Task_Size  : Node_Id;
+ 
++      function Copy_Size_Expression (Expr : Node_Id) return Node_Id;
++      --  Copy Expr, the size of a stack that is defined inside the
++      --  corresponding record. Where it uses a discriminant of the task, the
++      --  copy must reference the discriminant of the record: Expr has the
++      --  discriminal instead, which only exists in a subprogram.
++
+       function Get_Relative_Deadline_Pragma (T : Node_Id) return Node_Id;
+       --  Searches the task definition T for the first occurrence of the pragma
+       --  Relative Deadline. The caller has ensured that the pragma is present
+@@ -11572,6 +11578,49 @@ package body Exp_Ch9 is
+       --  not chained because their expansion into a procedure call statement
+       --  would cause a break in the chain.
+ 
++      --------------------------
++      -- Copy_Size_Expression --
++      --------------------------
++
++      function Copy_Size_Expression (Expr : Node_Id) return Node_Id is
++         function Replace_Discriminal (N : Node_Id) return Traverse_Result;
++         --  If N is a discriminal, make it reference the discriminant of the
++         --  corresponding record.
++
++         -------------------------
++         -- Replace_Discriminal --
++         -------------------------
++
++         function Replace_Discriminal (N : Node_Id) return Traverse_Result is
++         begin
++            if Nkind (N) in N_Has_Entity
++              and then Present (Entity (N))
++              and then Is_Discriminal (Entity (N))
++              and then Ekind (Discriminal_Link (Entity (N))) = E_Discriminant
++            then
++               Set_Entity (N, CR_Discriminant (Discriminal_Link (Entity (N))));
++
++               --  In a constraint, a discriminant must appear alone. This one
++               --  is not from the source, so don't check that.
++
++               Set_Analyzed (N);
++            end if;
++
++            return OK;
++         end Replace_Discriminal;
++
++         procedure Replace_Discriminals is
++           new Traverse_Proc (Replace_Discriminal);
++
++         Result : constant Node_Id := New_Copy_Tree (Expr);
++
++      --  Start of processing for Copy_Size_Expression
++
++      begin
++         Replace_Discriminals (Result);
++         return Result;
++      end Copy_Size_Expression;
++
+       ----------------------------------
+       -- Get_Relative_Deadline_Pragma --
+       ----------------------------------
+@@ -11728,29 +11777,9 @@ package body Exp_Ch9 is
+                           Expression (First (
+                             Pragma_Argument_Associations (
+                               Get_Rep_Pragma (TaskId, Name_Storage_Size))));
+-               Etyp   : constant Entity_Id := Etype (Expr_N);
+-               P      : constant Node_Id   := Parent (Expr_N);
+ 
+             begin
+-               --  The stack is defined inside the corresponding record.
+-               --  Therefore if the size of the stack is set by means of
+-               --  a discriminant, we must reference the discriminant of the
+-               --  corresponding record type.
+-
+-               if Nkind (Expr_N) in N_Has_Entity
+-                 and then Present (Discriminal_Link (Entity (Expr_N)))
+-               then
+-                  Task_Size :=
+-                    New_Occurrence_Of
+-                      (CR_Discriminant (Discriminal_Link (Entity (Expr_N))),
+-                       Loc);
+-                  Set_Parent   (Task_Size, P);
+-                  Set_Etype    (Task_Size, Etyp);
+-                  Set_Analyzed (Task_Size);
+-
+-               else
+-                  Task_Size := New_Copy_Tree (Expr_N);
+-               end if;
++               Task_Size := Copy_Size_Expression (Expr_N);
+ 
+                --  On targets with a preallocated task stack the minimum stack
+                --  size is defined in System.Parameters. Since we do not have
+@@ -11822,29 +11851,9 @@ package body Exp_Ch9 is
+                               Get_Rep_Pragma (TaskId,
+                                 Name_Secondary_Stack_Size))));
+ 
+-            Stack_Size : Node_Id;
++            Stack_Size : constant Node_Id := Copy_Size_Expression (Size_Expr);
+ 
+          begin
+-            --  The secondary stack is defined inside the corresponding
+-            --  record. Therefore if the size of the stack is set by means
+-            --  of a discriminant, we must reference the discriminant of the
+-            --  corresponding record type.
+-
+-            if Nkind (Size_Expr) in N_Has_Entity
+-              and then Present (Discriminal_Link (Entity (Size_Expr)))
+-            then
+-               Stack_Size :=
+-                 New_Occurrence_Of
+-                   (CR_Discriminant (Discriminal_Link (Entity (Size_Expr))),
+-                    Loc);
+-               Set_Parent   (Stack_Size, Parent (Size_Expr));
+-               Set_Etype    (Stack_Size, Etype (Size_Expr));
+-               Set_Analyzed (Stack_Size);
+-
+-            else
+-               Stack_Size := New_Copy_Tree (Size_Expr);
+-            end if;
+-
+             --  Create the secondary stack for the task
+ 
+             Decl_SS :=

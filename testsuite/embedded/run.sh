@@ -5,10 +5,11 @@
 #    - Long_Float has the attributes of the type that it is
 #    - only the allocation of what can be huge has a check of the size
 #    - a tagged type inside a subprogram, for AVR
+#    - a task with a stack whose size is computed from a discriminant
 #
 #  Environment:
 #    GNAT_LLVM     directory with llvm-gcc (default: ../../llvm-interface/bin)
-#    BB_RUNTIMES   checkout of bb-runtimes, for the last one (default:
+#    BB_RUNTIMES   checkout of bb-runtimes, for the last two (default:
 #                  ../../llvm-interface/bb-runtimes)
 #
 #  Exit status: 0 if every check passed
@@ -106,7 +107,7 @@ for target in "avr-unknown-unknown -mcpu=atmega2560" \
   result $? "size check $target"
 done
 
-#  The last one needs a runtime library, of which the specs are enough
+#  The last two need a runtime library, of which the specs are enough
 bb=$(cd "${BB_RUNTIMES:-$here/../../llvm-interface/bb-runtimes}" && pwd) ||
   exit 1
 rts=$bb/gnat_rts_sources/include/rts-sources
@@ -117,4 +118,31 @@ cp "$bb/src/system/system-xi-avr.ads" avr/system.ads
    -I"$rts/light" -I"$rts/gnat/parameters/light-small" -I"$rts/common" \
    "$here/local_tagged.adb"
 result $? "local tagged type on AVR"
+
+#  S1, S2, B and Q are allocated in this order, with stacks of 4096, 8192,
+#  2048 (and 4096 for the secondary stack) and 16384 bytes.
+mkdir arm
+cp "$bb/src/system/system-xi-armv6m-sfp.ads" arm/system.ads
+cp "$bb/src/s-bbpara__nrf52.ads" arm/s-bbpara.ads
+cp "$bb/src/s-bbcppr__old.ads" arm/s-bbcppr.ads
+cp "$bb/src/s-bbcpsp__cortexm.ads" arm/s-bbcpsp.ads
+for opt in -O0 -O2 "-O0 -g -gnatp"; do
+  read -ra switches <<< "$opt"
+  "$bin/llvm-gcc" --target=thumbv6m-none-eabi -mcpu=cortex-m0plus \
+     "${switches[@]}" -S -emit-llvm -nostdinc -Iarm \
+     -I"$rts/light-tasking" -I"$rts/light" -I"$rts/gnarl/sfp" \
+     -I"$rts/gnarl/common" -I"$rts/gnarl/timer64" \
+     -I"$rts/gnat/parameters/small" -I"$rts/secondary_stack/symbol" \
+     -I"$rts/common" -I"$bb/arm/nordic/nrf52" \
+     -I"$bb/arm/nordic/nrf52/nrf52832" -I"$bb/src" \
+     "$here/task_size.adb" -o task_size.ll &&
+  awk '/call .*@__gnat_malloc\(i32 [0-9]+\)/ {
+         sub (/.*@__gnat_malloc\(i32 /, ""); size[++n] = $0 + 0 }
+       END { if (n != 4 || size[1] < 4096 || size[2] - size[1] != 4096 ||
+                 size[3] < 6144 || size[4] - size[1] != 12288) {
+               print n " objects:", size[1], size[2], size[3], size[4]
+               exit 1 } }' \
+     task_size.ll
+  result $? "task with a computed stack size $opt"
+done
 exit $failed
