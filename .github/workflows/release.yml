@@ -1,7 +1,8 @@
 #  Build GNAT-LLVM binary toolchains (compiler + native, wasm32 and, on x86_64
 #  Linux, Android runtimes, bundled clang / wasm-ld) for Linux and macOS, and
 #  publish them as a GitHub release, together with an Alire index manifest for
-#  the gnat_llvm toolchain crate.
+#  the gnat_llvm toolchain crate. The x86_64 Linux job also builds the compiler
+#  as WebAssembly, for Ada Machine's IDE in the browser.
 #
 #  Runs on a "v*" tag push (publishes a release) or manually (artifacts only,
 #  unless "release" is set).
@@ -22,7 +23,10 @@ on:
         default: false
 
 env:
-  CRATE_VERSION: "16.1.7"  # GCC 16.1.0; last digit = toolchain build, as gnat_native
+  #  ovenpasta's version that this one is based on (GCC 16.1.0; its last digit
+  #  is their toolchain build), and our build of it: see "Versions" in
+  #  packaging/alire/README.md
+  CRATE_VERSION: "16.1.7+am.1"
   LLVM_VERSION: "21.1.8"
   EMSDK_VERSION: "5.0.2"
   WASI_SDK: "34"
@@ -36,8 +40,10 @@ jobs:
         include:
           #  os is Alire's name for the system, fsf_os the one of
           #  GNAT-FSF-builds.  cc and cxx build LLVM: GNAT's on Linux, Apple's
-          #  clang (the default of build-llvm.sh) on macOS.
-          - runner: ubuntu-22.04
+          #  clang (the default of build-llvm.sh) on macOS.  On Linux, the
+          #  toolchain needs the glibc of its runner or a later one, so not
+          #  the latest Ubuntu: Ada Machine's CI runs on 24.04.
+          - runner: ubuntu-24.04
             os: linux
             fsf_os: linux
             arch: x86_64
@@ -46,7 +52,7 @@ jobs:
             gnat: gnat-15.2.0-1
             gnat_sha: 4640d4b369833947ab1a156753f4db0ecd44b0f14410b5b2bc2a14df496604bb
             gprbuild_sha: 9a2e6cfb9c4add85c7c411e95533c46728aae7de19a9a0b056abf53bd9795b0d
-          - runner: ubuntu-22.04-arm
+          - runner: ubuntu-24.04-arm
             os: linux
             fsf_os: linux
             arch: aarch64
@@ -84,8 +90,7 @@ jobs:
           fi
 
       #  GNAT and gprbuild from the same builds Alire's gnat_native and
-      #  gprbuild crates use (on Linux, glibc 2.35 baseline, as for this
-      #  toolchain).
+      #  gprbuild crates use.
       - name: Install GNAT and gprbuild
         run: |
           fetch () {  # fetch URL SHA256 DIR
@@ -288,9 +293,87 @@ jobs:
             ${{ runner.temp }}/dist/*.sha256
             ${{ runner.temp }}/dist/*.origin.toml
 
+      #  The compiler as WebAssembly. After the upload of the toolchain, which
+      #  doesn't depend on it.
+      - name: Restore LLVM for WASI
+        id: llvm-wasi-cache
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/llvm-wasi
+          key: llvm-wasi-${{ env.LLVM_VERSION }}-${{ env.WASI_SDK }}-${{ hashFiles('packaging/ci/build-llvm-wasi.sh', 'packaging/ci/llvm-patches/*', 'packaging/ci/llvm-patches-wasi/*') }}
+
+      #  The table generators must run without GNAT's libstdc++
+      - name: Build LLVM for WASI
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64' && steps.llvm-wasi-cache.outputs.cache-hit != 'true'
+        run: |
+          CC=/usr/bin/gcc CXX=/usr/bin/g++ WORK=$RUNNER_TEMP/llvm-wasi-work \
+          TOOLCHAIN=$(ls -d "$RUNNER_TEMP"/dist/stage/gnat_llvm-*) \
+            packaging/ci/build-llvm-wasi.sh "$HOME/llvm-wasi"
+          rm -rf "$RUNNER_TEMP/llvm-wasi-work"
+
+      - name: Save LLVM for WASI
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64' && steps.llvm-wasi-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/llvm-wasi
+          key: ${{ steps.llvm-wasi-cache.outputs.cache-primary-key }}
+
+      - name: Build the compiler for WASI
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64'
+        run: |
+          TOOLCHAIN=$(ls -d "$RUNNER_TEMP"/dist/stage/gnat_llvm-*) \
+          LLVM_WASI=$HOME/llvm-wasi WASM_OPT=$HOME/emsdk/upstream/bin/wasm-opt \
+            packaging/ci/build-wasi-compiler.sh "$RUNNER_TEMP/wasi"
+
+      - name: Test the compiler for WASI
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64'
+        run: |
+          #  The node of emsdk, 24.19.0: the runner's, 22.24.0, crashed here
+          NODE=$(ls "$HOME"/emsdk/node/*/bin/node)
+          "$NODE" --version
+          "$NODE" --no-warnings packaging/ci/test-wasi-compiler.mjs "$RUNNER_TEMP/wasi" \
+            "$(ls -d "$RUNNER_TEMP"/dist/stage/gnat_llvm-*)" llvm-interface/bb-runtimes
+
+      - name: Package the compiler for WASI
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64'
+        run: |
+          D=gnat_llvm-$CRATE_VERSION-wasm32-wasip1
+          mkdir -p "$RUNNER_TEMP/wasi-dist/$D"
+          cp "$RUNNER_TEMP"/wasi/*.wasm.gz COPYING3 "$RUNNER_TEMP/wasi-dist/$D/"
+          cp "$HOME/llvm-wasi/LICENSE.TXT" "$RUNNER_TEMP/wasi-dist/$D/LICENSE.LLVM"
+          cat > "$RUNNER_TEMP/wasi-dist/$D/README" <<EOF
+          GNAT-LLVM $CRATE_VERSION as WebAssembly (wasm32-wasip1), built by
+          packaging/ci/build-wasi-compiler.sh from
+          https://github.com/${{ github.repository }}/tree/${{ github.sha }}
+
+          gnat1.wasm.gz     the compiler llvm-gnat1; if its first argument ends
+                            in ld.lld, the linker. Backends: ARM, AVR, RISC-V
+          gnatbind.wasm.gz  the binder
+
+          The compiler and the binder are under the GPL, version 3 (COPYING3).
+          They contain LLVM, lld and libc++ (LICENSE.LLVM) and wasi-libc, whose
+          licences are at https://github.com/WebAssembly/wasi-libc.
+          EOF
+          cd "$RUNNER_TEMP/wasi-dist"
+          tar -czf "$D.tar.gz" "$D"
+          sha256sum "$D.tar.gz" > "$D.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64'
+        with:
+          name: gnat_llvm-wasm32-wasip1
+          path: |
+            ${{ runner.temp }}/wasi-dist/*.tar.gz
+            ${{ runner.temp }}/wasi-dist/*.sha256
+
+  #  Also if a platform is missing: macOS runners may never come. What Ada
+  #  Machine needs must be there: the toolchain for x86_64 Linux for its CI, and
+  #  the compiler for WASI for its IDE.
   release:
     needs: build
-    runs-on: ubuntu-22.04
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:
@@ -300,6 +383,19 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Check the artifacts
+        run: |
+          ls -l dist
+          (cd dist && sha256sum -c ./*.sha256)
+          for p in x86_64-linux wasm32-wasip1; do
+            test -s "dist/gnat_llvm-$CRATE_VERSION-$p.tar.gz"
+          done
+          for p in aarch64-linux aarch64-macos x86_64-macos; do
+            [ -s "dist/gnat_llvm-$CRATE_VERSION-$p.tar.gz" ] \
+              || { echo "::warning::no toolchain for $p"; MISSING="${MISSING:-} $p"; }
+          done
+          echo "MISSING=${MISSING:-}" >> "$GITHUB_ENV"
 
       - name: Alire manifest
         run: |
@@ -317,7 +413,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          {
+            echo "gnat_llvm $CRATE_VERSION: GNAT-LLVM (GCC 16.1.0 front end, LLVM $LLVM_VERSION) with native, wasm32 and (x86_64 Linux) Android runtimes. Alire manifest: gnat_llvm-$CRATE_VERSION.toml"
+            echo
+            echo "gnat_llvm-$CRATE_VERSION-wasm32-wasip1.tar.gz is the compiler itself as WebAssembly, for ARM, AVR and RISC-V."
+            echo
+            echo "Built from ${{ github.sha }}."
+            if [ -n "$MISSING" ]; then
+              echo
+              echo "Not in this release:$MISSING"
+            fi
+          } > notes.md
           gh release create "${{ github.ref_name }}" --draft \
             --title "gnat_llvm ${{ github.ref_name }}" \
-            --notes "gnat_llvm $CRATE_VERSION: GNAT-LLVM (GCC 16.1.0 front end, LLVM $LLVM_VERSION) with native, wasm32 and (x86_64) Android runtimes. Alire manifest: gnat_llvm-$CRATE_VERSION.toml" \
+            --notes-file notes.md \
             dist/*.tar.gz dist/*.sha256 dist/gnat_llvm-$CRATE_VERSION.toml

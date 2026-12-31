@@ -158,13 +158,14 @@ paths of your directories. Releases come from `release.yml` only.
 ## Release builds
 
 `.github/workflows/release.yml` runs on a `v*` tag (or manually) on
-`ubuntu-22.04` (x86_64), `ubuntu-22.04-arm` (aarch64), `macos-26` (aarch64)
+`ubuntu-24.04` (x86_64), `ubuntu-24.04-arm` (aarch64), `macos-26` (aarch64)
 and `macos-26-intel` (x86_64):
 
 1. GNAT and gprbuild from GNAT-FSF-builds (the binaries behind
-   Alire's `gnat_native` / `gprbuild`): GNAT 15.2 on Linux (glibc 2.35
-   baseline, so the toolchain runs wherever Alire's own GNAT does), and
-   GNAT 16.1 on macOS, as 15.2 has no build for Apple Silicon.
+   Alire's `gnat_native` / `gprbuild`): GNAT 15.2 on Linux, and GNAT 16.1
+   on macOS, as 15.2 has no build for Apple Silicon. On Linux the toolchain
+   needs glibc 2.39 or later, the one of the runner: Ubuntu 24.04 or
+   Debian 13. Alire's own GNAT also runs with glibc 2.35.
 2. `build-llvm.sh`: LLVM 21 + clang + lld, static, with the X86, AArch64,
    WebAssembly, ARM, RISC-V, AVR, MSP430 and Xtensa backends on every host, no
    zlib/zstd/libxml2/terminfo; cached between runs. On Linux GNAT's g++
@@ -186,14 +187,42 @@ and `macos-26-intel` (x86_64):
    built for each ABI from the unpacked tarball, and run on the runner
    (x86_64) and under qemu (arm64); the real tests of Android are in
    `android.yml`.
-5. The release job merges the per-platform origin blocks into
+5. On x86_64 Linux, the compiler as WebAssembly, for Ada Machine's IDE in the
+   browser: `build-llvm-wasi.sh` builds LLVM's libraries for wasm32-wasip1
+   (cached between runs), and `build-wasi-compiler.sh` compiles GNAT-LLVM with
+   the toolchain of step 4. `gnat_llvm-<version>-wasm32-wasip1.tar.gz` has
+   `gnat1.wasm.gz` (compiler and linker) and `gnatbind.wasm.gz`, with the ARM,
+   AVR and RISC-V backends. `test-wasi-compiler.mjs` compares what they write
+   with what the native toolchain writes.
+6. The release job merges the per-platform origin blocks into
    `gnat_llvm-<version>.toml` and creates a draft GitHub release with the
-   tarballs and the manifest.
+   tarballs and the manifest. It needs the toolchain for x86_64 Linux and the
+   compiler for WASI; if another platform is missing, for example because there
+   was no macOS runner, the notes of the release say so.
 
-After publishing the draft release, add its `gnat_llvm-<version>.toml` to
-https://github.com/ovenpasta/alire-index-gnat-llvm under
-`index/gn/gnat_llvm/`. Bump `CRATE_VERSION` in the workflow for every new
-toolchain build (the last digit counts builds of the same GCC release).
+After publishing the draft release, add its `gnat_llvm-<version>.toml` to the
+Alire index of this fork, under `index/gn/gnat_llvm/`; ovenpasta's releases are
+in https://github.com/ovenpasta/alire-index-gnat-llvm. Bump `CRATE_VERSION` in
+the workflow for every new toolchain build, see below.
+
+### Versions
+
+`16.1.7+am.1` is build 1 of Ada Machine's fork, based on ovenpasta's 16.1.7
+(whose last digit counts toolchain builds of the same GCC release). The tag is
+`v16.1.7+am.1`. The next build is `+am.2`; after a merge of ovenpasta's 16.1.8
+comes `16.1.8+am.1`.
+
+Alire ignores what is after the `+`. For it, 16.1.7, 16.1.7+am.1 and
+16.1.7+am.2 are one version, and it takes the first that it finds (alr 2.1.0):
+
+- Where ovenpasta's index is in use too, add the index with this toolchain
+  before it (`alr index --add ... --before ...`).
+- A later version of ovenpasta's, such as 16.1.8, always wins over 16.1.7+am.1,
+  whatever the order of the indexes.
+- An index must have only one build of a version: remove the manifest of
+  `+am.1` when adding that of `+am.2`, or Alire keeps installing the first.
+- `=16.1.7+am.1` in a dependency doesn't select this build. Compare the hash of
+  the origin to be sure.
 
 The runtimes are built from the pushed adawebpack branch, not the local
 checkout: push local adawebpack changes before tagging.
