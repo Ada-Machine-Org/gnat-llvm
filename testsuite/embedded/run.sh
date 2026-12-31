@@ -4,9 +4,12 @@
 #    - the switches for the instruction set reach the back end
 #    - Long_Float has the attributes of the type that it is
 #    - only the allocation of what can be huge has a check of the size
+#    - a tagged type inside a subprogram, for AVR
 #
 #  Environment:
 #    GNAT_LLVM     directory with llvm-gcc (default: ../../llvm-interface/bin)
+#    BB_RUNTIMES   checkout of bb-runtimes, for the last one (default:
+#                  ../../llvm-interface/bb-runtimes)
 #
 #  Exit status: 0 if every check passed
 
@@ -102,4 +105,16 @@ for target in "avr-unknown-unknown -mcpu=atmega2560" \
        END { exit !(calls == 2 && checks == "new_row:") }' alloc_check.s
   result $? "size check $target"
 done
+
+#  The last one needs a runtime library, of which the specs are enough
+bb=$(cd "${BB_RUNTIMES:-$here/../../llvm-interface/bb-runtimes}" && pwd) ||
+  exit 1
+rts=$bb/gnat_rts_sources/include/rts-sources
+
+mkdir avr
+cp "$bb/src/system/system-xi-avr.ads" avr/system.ads
+"$bin/llvm-gcc" --target=avr -mcpu=atmega328p -c -nostdinc -Iavr \
+   -I"$rts/light" -I"$rts/gnat/parameters/light-small" -I"$rts/common" \
+   "$here/local_tagged.adb"
+result $? "local tagged type on AVR"
 exit $failed

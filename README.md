@@ -54,6 +54,7 @@ To build GNAT LLVM from sources, follow these steps:
       git -C llvm-interface/gcc apply ../patches/gcc-16-android-x86_64.patch
       git -C llvm-interface/gcc apply ../patches/gcc-16-foreign-thread-tasks.patch
       git -C llvm-interface/gcc apply ../patches/gcc-16-interrupt-server-end.patch
+      git -C llvm-interface/gcc apply ../patches/gcc-16-local-tagged-type-16-bit-address.patch
 
   The first is a `Repinfo` accessor patch needed by GNAT-LLVM generally; the
   next two enable the WebAssembly exception-handling runtimes, and the fourth
@@ -66,10 +67,12 @@ To build GNAT LLVM from sources, follow these steps:
   for the end of a line, one makes exception handlers work on ARM EHABI
   targets when Clang compiles `raise-gcc.c`, one keeps 32-bit Android from
   needing `fmaf` of the math library, one leaves `SIGABRT` to Android's crash
-  reports, and one adds x86_64 Android. The last two are for all targets: a
+  reports, and one adds x86_64 Android. The last three are for all targets: a
   subprogram called by a thread that Ada didn't create waits for the tasks
-  declared in it, and a program with an interrupt handler doesn't signal a
-  thread that has ended, for which Android ends the program.
+  declared in it, a program with an interrupt handler doesn't signal a
+  thread that has ended, for which Android ends the program, and a tagged
+  type inside a subprogram compiles for targets with 16-bit addresses, such
+  as AVR.
 
   then under non Windows systems:
 

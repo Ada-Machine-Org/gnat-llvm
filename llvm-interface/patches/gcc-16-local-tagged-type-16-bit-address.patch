@@ -1,0 +1,17 @@
+diff --git a/gcc/ada/exp_disp.adb b/gcc/ada/exp_disp.adb
+index 73e76bd..d04b0ab 100644
+--- a/gcc/ada/exp_disp.adb
++++ b/gcc/ada/exp_disp.adb
+@@ -5203,9 +5203,11 @@ package body Exp_Disp is
+             --               Str1 & Address_Image (Tag) & Str2;
+ 
+             --  We use Address_Image64 for Morello because Integer_Address
+-            --  is 64-bit large even though Address is 128-bit large.
++            --  is 64-bit large even though Address is 128-bit large. For
++            --  16-bit addresses, as on AVR, Address_Image32 has leading zeros.
+ 
+             case System_Address_Size is
++               when 16     => Address_Image := RE_Address_Image32;
+                when 32     => Address_Image := RE_Address_Image32;
+                when 64     => Address_Image := RE_Address_Image64;
+                when 128    => Address_Image := RE_Address_Image64;
