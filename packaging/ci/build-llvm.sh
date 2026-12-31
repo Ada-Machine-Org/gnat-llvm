@@ -11,9 +11,12 @@
 #    JOBS          parallel jobs (default: nproc)
 #    TARGETS       LLVM backends (default: both hosts, WebAssembly and the
 #                  embedded targets below)
+#    EXPERIMENTAL_TARGETS
+#                  backends LLVM calls experimental (default: Xtensa)
 
 set -eu
 
+PATCHES=$(cd "$(dirname "$0")" && pwd)/llvm-patches
 PREFIX=$1
 LLVM_VERSION=${LLVM_VERSION:-21.1.8}
 JOBS=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
@@ -27,8 +30,10 @@ esac
 
 #  Every toolchain has the same backends, whatever its host: either host,
 #  WebAssembly, and embedded ARM (Cortex-M and -A), RISC-V, AVR and MSP430.
-#  Xtensa is left out: LLVM 21's experimental backend cannot yet compile
-#  Ada with run-time checks.
+#  Xtensa (ESP8266, ESP32, ESP32-S3) comes from Espressif, see llvm-patches/.
+#  It counts as experimental in LLVM 21, which only means that it has to be
+#  named in a variable of its own.
+EXPERIMENTAL_TARGETS=${EXPERIMENTAL_TARGETS-Xtensa}
 TARGETS=${TARGETS:-X86;AArch64;ARM;RISCV;AVR;MSP430;WebAssembly}
 case ";$TARGETS;" in
    *";$HOST_TARGET;"*) ;;
@@ -41,6 +46,9 @@ cd "$WORK"
 if [ ! -d llvm-project ]; then
    git clone --depth 1 --branch "llvmorg-$LLVM_VERSION" \
      https://github.com/llvm/llvm-project.git
+   for p in "$PATCHES"/*.patch; do
+      git -C llvm-project apply --whitespace=nowarn "$p"
+   done
 fi
 
 #  Static libraries only (BUILD_SHARED_LIBS / LLVM_BUILD_LLVM_DYLIB off),
@@ -53,6 +61,7 @@ cmake -G Ninja -S llvm-project/llvm -B build \
   -DCMAKE_CXX_COMPILER="${CXX:-g++}" \
   -DLLVM_ENABLE_PROJECTS="clang;lld" \
   -DLLVM_TARGETS_TO_BUILD="$TARGETS" \
+  -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD="$EXPERIMENTAL_TARGETS" \
   -DLLVM_ENABLE_ASSERTIONS=OFF \
   -DLLVM_ENABLE_ZLIB=OFF \
   -DLLVM_ENABLE_ZSTD=OFF \

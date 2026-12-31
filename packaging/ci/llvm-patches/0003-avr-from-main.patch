@@ -1,0 +1,1230 @@
+diff --git a/clang/lib/Basic/Targets/AVR.cpp b/clang/lib/Basic/Targets/AVR.cpp
+index bbe7b01ca..bb94cb1a1 100644
+--- a/clang/lib/Basic/Targets/AVR.cpp
++++ b/clang/lib/Basic/Targets/AVR.cpp
+@@ -339,6 +339,14 @@ static MCUInfo AVRMcus[] = {
+     {"attiny3224", "__AVR_ATtiny3224__", "103", 1},
+     {"attiny3226", "__AVR_ATtiny3226__", "103", 1},
+     {"attiny3227", "__AVR_ATtiny3227__", "103", 1},
++    {"attiny3214", "__AVR_ATtiny3214__", "103", 1},
++    {"attiny416auto", "__AVR_ATtiny416AUTO__", "103", 1},
++    {"attiny424", "__AVR_ATtiny424__", "103", 1},
++    {"attiny426", "__AVR_ATtiny426__", "103", 1},
++    {"attiny427", "__AVR_ATtiny427__", "103", 1},
++    {"attiny824", "__AVR_ATtiny824__", "103", 1},
++    {"attiny826", "__AVR_ATtiny826__", "103", 1},
++    {"attiny827", "__AVR_ATtiny827__", "103", 1},
+     {"atmega808", "__AVR_ATmega808__", "103", 1},
+     {"atmega809", "__AVR_ATmega809__", "103", 1},
+     {"atmega1608", "__AVR_ATmega1608__", "103", 1},
+diff --git a/clang/lib/Driver/ToolChains/AVR.cpp b/clang/lib/Driver/ToolChains/AVR.cpp
+index 731076d97..49ba477df 100644
+--- a/clang/lib/Driver/ToolChains/AVR.cpp
++++ b/clang/lib/Driver/ToolChains/AVR.cpp
+@@ -329,6 +329,14 @@ constexpr struct {
+     {"attiny3224", "avrxmega3", "avrxmega3", 0x803400},
+     {"attiny3226", "avrxmega3", "avrxmega3", 0x803400},
+     {"attiny3227", "avrxmega3", "avrxmega3", 0x803400},
++    {"attiny3214", "avrxmega3", "avrxmega3", 0x803800},
++    {"attiny416auto", "avrxmega3", "avrxmega3", 0x803800},
++    {"attiny424", "avrxmega3", "avrxmega3", 0x803E00},
++    {"attiny426", "avrxmega3", "avrxmega3", 0x803E00},
++    {"attiny427", "avrxmega3", "avrxmega3", 0x803E00},
++    {"attiny824", "avrxmega3", "avrxmega3", 0x803C00},
++    {"attiny826", "avrxmega3", "avrxmega3", 0x803C00},
++    {"attiny827", "avrxmega3", "avrxmega3", 0x803C00},
+     {"attiny3216", "avrxmega3", "avrxmega3", 0x803800},
+     {"attiny3217", "avrxmega3", "avrxmega3", 0x803800},
+ 
+diff --git a/clang/test/Misc/target-invalid-cpu-note/avr.c b/clang/test/Misc/target-invalid-cpu-note/avr.c
+index 49d68bcc2..5b638404f 100644
+--- a/clang/test/Misc/target-invalid-cpu-note/avr.c
++++ b/clang/test/Misc/target-invalid-cpu-note/avr.c
+@@ -314,6 +314,14 @@
+ // CHECK-SAME: {{^}}, attiny3224
+ // CHECK-SAME: {{^}}, attiny3226
+ // CHECK-SAME: {{^}}, attiny3227
++// CHECK-SAME: {{^}}, attiny3214
++// CHECK-SAME: {{^}}, attiny416auto
++// CHECK-SAME: {{^}}, attiny424
++// CHECK-SAME: {{^}}, attiny426
++// CHECK-SAME: {{^}}, attiny427
++// CHECK-SAME: {{^}}, attiny824
++// CHECK-SAME: {{^}}, attiny826
++// CHECK-SAME: {{^}}, attiny827
+ // CHECK-SAME: {{^}}, atmega808
+ // CHECK-SAME: {{^}}, atmega809
+ // CHECK-SAME: {{^}}, atmega1608
+diff --git a/llvm/lib/Target/AVR/AVRAsmPrinter.cpp b/llvm/lib/Target/AVR/AVRAsmPrinter.cpp
+index ad8aa5717..d03ed75ff 100644
+--- a/llvm/lib/Target/AVR/AVRAsmPrinter.cpp
++++ b/llvm/lib/Target/AVR/AVRAsmPrinter.cpp
+@@ -165,7 +165,13 @@ bool AVRAsmPrinter::PrintAsmMemoryOperand(const MachineInstr *MI,
+     return true; // Unknown modifier
+ 
+   const MachineOperand &MO = MI->getOperand(OpNum);
+-  (void)MO;
++
++  // Print direct memory operands.
++  if (MO.isGlobal() || MO.isSymbol() || MO.isMCSymbol()) {
++    PrintSymbolOperand(MO, O);
++    return false;
++  }
++
+   assert(MO.isReg() && "Unexpected inline asm memory operand");
+ 
+   // TODO: We should be able to look up the alternative name for
+@@ -213,7 +219,10 @@ const MCExpr *AVRAsmPrinter::lowerConstant(const Constant *CV,
+   MCContext &Ctx = OutContext;
+ 
+   if (const GlobalValue *GV = dyn_cast<GlobalValue>(CV)) {
+-    bool IsProgMem = GV->getAddressSpace() == AVR::ProgramMemory;
++    // A front end may leave functions in address space 0 (GNAT-LLVM does); a
++    // function address is a word address whatever its address space is.
++    bool IsProgMem = GV->getAddressSpace() == AVR::ProgramMemory ||
++                     isa_and_nonnull<Function>(GV->getAliaseeObject());
+     if (IsProgMem) {
+       const MCExpr *Expr = MCSymbolRefExpr::create(getSymbol(GV), Ctx);
+       return AVRMCExpr::create(AVR::S_PM, Expr, false, Ctx);
+diff --git a/llvm/lib/Target/AVR/AVRDevices.td b/llvm/lib/Target/AVR/AVRDevices.td
+index ad760d740..a92def090 100644
+--- a/llvm/lib/Target/AVR/AVRDevices.td
++++ b/llvm/lib/Target/AVR/AVRDevices.td
+@@ -206,8 +206,8 @@ def FamilyAVR6 : Family<"avr6", [FamilyAVR51, FeatureEIJMPCALL]>;
+ 
+ def FamilyTiny
+     : Family<"avrtiny",
+-             [FamilyAVR0, FeatureBREAK, FeatureSRAM, FeatureTinyEncoding,
+-              FeatureSmallStack]>;
++             [FamilyAVR0, FeatureIJMPCALL, FeatureBREAK, FeatureSRAM,
++              FeatureTinyEncoding, FeatureSmallStack]>;
+ 
+ def FamilyXMEGA2 : Family<"xmega2",
+                           [FamilyAVR0, FeatureLPM, FeatureIJMPCALL,
+@@ -333,10 +333,10 @@ def : Device<"attiny43u", FamilyAVR25, ELFArchAVR25>;
+ def : Device<"attiny48", FamilyAVR25, ELFArchAVR25>;
+ def : Device<"attiny88", FamilyAVR25, ELFArchAVR25, [FeatureWrappingRjmp]>;
+ def : Device<"attiny828", FamilyAVR25, ELFArchAVR25, [FeatureWrappingRjmp]>;
++def : Device<"at43usb320", FamilyAVR3, ELFArchAVR3>;
+ def : Device<"at43usb355", FamilyAVR3, ELFArchAVR3>;
+ def : Device<"at76c711", FamilyAVR3, ELFArchAVR3>;
+ def : Device<"atmega103", FamilyAVR31, ELFArchAVR31>;
+-def : Device<"at43usb320", FamilyAVR31, ELFArchAVR31>;
+ def : Device<"attiny167", FamilyAVR35, ELFArchAVR35>;
+ def : Device<"at90usb82", FamilyAVR35, ELFArchAVR35>;
+ def : Device<"at90usb162", FamilyAVR35, ELFArchAVR35>;
+@@ -585,6 +585,14 @@ def : Device<"attiny1627", FamilyXMEGA3, ELFArchXMEGA3>;
+ def : Device<"attiny3224", FamilyXMEGA3, ELFArchXMEGA3>;
+ def : Device<"attiny3226", FamilyXMEGA3, ELFArchXMEGA3>;
+ def : Device<"attiny3227", FamilyXMEGA3, ELFArchXMEGA3>;
++def : Device<"attiny3214", FamilyXMEGA3, ELFArchXMEGA3>;
++def : Device<"attiny416auto", FamilyXMEGA3, ELFArchXMEGA3>;
++def : Device<"attiny424", FamilyXMEGA3, ELFArchXMEGA3>;
++def : Device<"attiny426", FamilyXMEGA3, ELFArchXMEGA3>;
++def : Device<"attiny427", FamilyXMEGA3, ELFArchXMEGA3>;
++def : Device<"attiny824", FamilyXMEGA3, ELFArchXMEGA3>;
++def : Device<"attiny826", FamilyXMEGA3, ELFArchXMEGA3>;
++def : Device<"attiny827", FamilyXMEGA3, ELFArchXMEGA3>;
+ def : Device<"atmega808", FamilyXMEGA3, ELFArchXMEGA3>;
+ def : Device<"atmega809", FamilyXMEGA3, ELFArchXMEGA3>;
+ def : Device<"atmega1608", FamilyXMEGA3, ELFArchXMEGA3>;
+diff --git a/llvm/lib/Target/AVR/AVRExpandPseudoInsts.cpp b/llvm/lib/Target/AVR/AVRExpandPseudoInsts.cpp
+index 90505aa82..ddd76a3a4 100644
+--- a/llvm/lib/Target/AVR/AVRExpandPseudoInsts.cpp
++++ b/llvm/lib/Target/AVR/AVRExpandPseudoInsts.cpp
+@@ -763,6 +763,44 @@ bool AVRExpandPseudo::expand<AVR::LDWRdPtrPd>(Block &MBB, BlockIt MBBI) {
+   return true;
+ }
+ 
++template <>
++bool AVRExpandPseudo::expand<AVR::LDDRdPtrQ>(Block &MBB, BlockIt MBBI) {
++  MachineInstr &MI = *MBBI;
++  const AVRSubtarget &STI = MBB.getParent()->getSubtarget<AVRSubtarget>();
++
++  // LDDRdPtrQ is a real instruction on ordinary AVR devices, but we treat it
++  // as a pseudo instruction on AVR tiny devices.
++  if (!STI.hasTinyEncoding())
++    return false;
++
++  Register DstReg = MI.getOperand(0).getReg();
++  bool DstIsDead = MI.getOperand(0).isDead();
++  Register SrcReg = MI.getOperand(1).getReg();
++  bool SrcIsKill = MI.getOperand(1).isKill();
++  unsigned Imm = MI.getOperand(2).getImm();
++
++  assert((Imm == 0 || SrcIsKill || !TRI->regsOverlap(DstReg, SrcReg)) &&
++         "Cannot restore a pointer that the load overwrites");
++
++  if (Imm != 0)
++    buildMI(MBB, MBBI, AVR::SUBIWRdK, SrcReg)
++        .addReg(SrcReg, RegState::Kill)
++        .addImm(0x10000 - Imm);
++
++  buildMI(MBB, MBBI, AVR::LDRdPtr)
++      .addReg(DstReg, RegState::Define | getDeadRegState(DstIsDead))
++      .addReg(SrcReg, getKillRegState(SrcIsKill))
++      .setMemRefs(MI.memoperands());
++
++  if (Imm != 0 && !SrcIsKill)
++    buildMI(MBB, MBBI, AVR::SUBIWRdK, SrcReg)
++        .addReg(SrcReg, RegState::Kill)
++        .addImm(Imm);
++
++  MI.eraseFromParent();
++  return true;
++}
++
+ template <>
+ bool AVRExpandPseudo::expand<AVR::LDDWRdPtrQ>(Block &MBB, BlockIt MBBI) {
+   MachineInstr &MI = *MBBI;
+@@ -873,7 +911,7 @@ bool AVRExpandPseudo::expandLPMWELPMW(Block &MBB, BlockIt MBBI, bool IsELPM) {
+     auto MIBLO = buildMI(MBB, MBBI, Opc);
+     buildMI(MBB, MBBI, AVR::MOVRdRr)
+         .addReg(DstLoReg, RegState::Define)
+-        .addReg(AVR::R0, RegState::Kill);
++        .addReg(STI.getTmpRegister(), RegState::Kill);
+     MIBLO.setMemRefs(MI.memoperands());
+     // Increase the Z register by 1.
+     if (STI.hasADDSUBIW()) {
+@@ -901,7 +939,7 @@ bool AVRExpandPseudo::expandLPMWELPMW(Block &MBB, BlockIt MBBI, bool IsELPM) {
+     auto MIBHI = buildMI(MBB, MBBI, Opc);
+     buildMI(MBB, MBBI, AVR::MOVRdRr)
+         .addReg(DstHiReg, RegState::Define)
+-        .addReg(AVR::R0, RegState::Kill);
++        .addReg(STI.getTmpRegister(), RegState::Kill);
+     MIBHI.setMemRefs(MI.memoperands());
+   }
+ 
+@@ -972,7 +1010,7 @@ bool AVRExpandPseudo::expandLPMBELPMB(Block &MBB, BlockIt MBBI, bool IsELPM) {
+     auto MILB = buildMI(MBB, MBBI, Opc);
+     buildMI(MBB, MBBI, AVR::MOVRdRr)
+         .addReg(DstReg, RegState::Define)
+-        .addReg(AVR::R0, RegState::Kill);
++        .addReg(STI.getTmpRegister(), RegState::Kill);
+     MILB.setMemRefs(MI.memoperands());
+   }
+ 
+@@ -1263,6 +1301,45 @@ bool AVRExpandPseudo::expand<AVR::STWPtrPdRr>(Block &MBB, BlockIt MBBI) {
+   return true;
+ }
+ 
++template <>
++bool AVRExpandPseudo::expand<AVR::STDPtrQRr>(Block &MBB, BlockIt MBBI) {
++  MachineInstr &MI = *MBBI;
++  const AVRSubtarget &STI = MBB.getParent()->getSubtarget<AVRSubtarget>();
++
++  Register DstReg = MI.getOperand(0).getReg();
++  bool DstIsKill = MI.getOperand(0).isKill();
++  unsigned Imm = MI.getOperand(1).getImm();
++
++  // On non-tiny devices, if the displacement fits, leave the instruction as is
++  // so that it's emitted as STD.
++  if (!STI.hasTinyEncoding() && Imm <= 63)
++    return false;
++
++  Register SrcReg = MI.getOperand(2).getReg();
++  bool SrcIsKill = MI.getOperand(2).isKill();
++
++  assert((Imm == 0 || !TRI->regsOverlap(DstReg, SrcReg)) &&
++         "Cannot adjust a pointer that holds the value to store");
++
++  if (Imm != 0)
++    buildMI(MBB, MBBI, AVR::SUBIWRdK, DstReg)
++        .addReg(DstReg, RegState::Kill)
++        .addImm(0x10000 - Imm);
++
++  buildMI(MBB, MBBI, AVR::STPtrRr)
++      .addReg(DstReg, getKillRegState(DstIsKill))
++      .addReg(SrcReg, getKillRegState(SrcIsKill))
++      .setMemRefs(MI.memoperands());
++
++  if (Imm != 0 && !DstIsKill)
++    buildMI(MBB, MBBI, AVR::SUBIWRdK, DstReg)
++        .addReg(DstReg, RegState::Kill)
++        .addImm(Imm);
++
++  MI.eraseFromParent();
++  return true;
++}
++
+ template <>
+ bool AVRExpandPseudo::expand<AVR::STDWPtrQRr>(Block &MBB, BlockIt MBBI) {
+   MachineInstr &MI = *MBBI;
+@@ -1346,10 +1423,34 @@ bool AVRExpandPseudo::expand<AVR::STDSPQRr>(Block &MBB, BlockIt MBBI) {
+ 
+   assert(STI.getFrameLowering()->hasReservedCallFrame(MF) &&
+          "unexpected STDSPQRr pseudo instruction");
+-  (void)STI;
+ 
+-  MI.setDesc(TII->get(AVR::STDPtrQRr));
+-  MI.getOperand(0).setReg(AVR::R29R28);
++  if (STI.hasTinyEncoding()) {
++    // Reduced tiny cores don't support std, so emulate it with a plain store
++    // and pointer adjustments.
++    unsigned Imm = MI.getOperand(1).getImm();
++    Register SrcReg = MI.getOperand(2).getReg();
++    bool SrcIsKill = MI.getOperand(2).isKill();
++
++    if (Imm != 0)
++      buildMI(MBB, MBBI, AVR::SUBIWRdK, AVR::R29R28)
++          .addReg(AVR::R29R28, RegState::Kill)
++          .addImm(0x10000 - Imm);
++
++    buildMI(MBB, MBBI, AVR::STPtrRr)
++        .addReg(AVR::R29R28, RegState::Kill)
++        .addReg(SrcReg, getKillRegState(SrcIsKill))
++        .setMemRefs(MI.memoperands());
++
++    if (Imm != 0)
++      buildMI(MBB, std::next(MBBI), AVR::SUBIWRdK, AVR::R29R28)
++          .addReg(AVR::R29R28, RegState::Kill)
++          .addImm(Imm);
++
++    MI.eraseFromParent();
++  } else {
++    MI.setDesc(TII->get(AVR::STDPtrQRr));
++    MI.getOperand(0).setReg(AVR::R29R28);
++  }
+ 
+   return true;
+ }
+@@ -2606,6 +2707,7 @@ bool AVRExpandPseudo::expandMI(Block &MBB, BlockIt MBBI) {
+     EXPAND(AVR::LDWRdPtr);
+     EXPAND(AVR::LDWRdPtrPi);
+     EXPAND(AVR::LDWRdPtrPd);
++    EXPAND(AVR::LDDRdPtrQ);
+   case AVR::LDDWRdYQ: //: FIXME: remove this once PR13375 gets fixed
+     EXPAND(AVR::LDDWRdPtrQ);
+     EXPAND(AVR::LPMBRdZ);
+@@ -2624,6 +2726,7 @@ bool AVRExpandPseudo::expandMI(Block &MBB, BlockIt MBBI) {
+     EXPAND(AVR::STWPtrRr);
+     EXPAND(AVR::STWPtrPiRr);
+     EXPAND(AVR::STWPtrPdRr);
++    EXPAND(AVR::STDPtrQRr);
+     EXPAND(AVR::STDWPtrQRr);
+     EXPAND(AVR::STDSPQRr);
+     EXPAND(AVR::STDWSPQRr);
+diff --git a/llvm/lib/Target/AVR/AVRFrameLowering.cpp b/llvm/lib/Target/AVR/AVRFrameLowering.cpp
+index b919be3d4..832fad3d6 100644
+--- a/llvm/lib/Target/AVR/AVRFrameLowering.cpp
++++ b/llvm/lib/Target/AVR/AVRFrameLowering.cpp
+@@ -26,8 +26,9 @@
+ 
+ namespace llvm {
+ 
+-AVRFrameLowering::AVRFrameLowering()
+-    : TargetFrameLowering(TargetFrameLowering::StackGrowsDown, Align(1), -2) {}
++AVRFrameLowering::AVRFrameLowering(const AVRSubtarget &STI)
++    : TargetFrameLowering(TargetFrameLowering::StackGrowsDown, Align(1),
++                          STI.hasEIJMPCALL() ? -3 : -2) {}
+ 
+ bool AVRFrameLowering::canSimplifyCallFramePseudos(
+     const MachineFunction &MF) const {
+@@ -313,34 +314,23 @@ bool AVRFrameLowering::restoreCalleeSavedRegisters(
+   return true;
+ }
+ 
+-/// Replace pseudo store instructions that pass arguments through the stack with
+-/// real instructions.
+-static void fixStackStores(MachineBasicBlock &MBB,
+-                           MachineBasicBlock::iterator StartMI,
+-                           const TargetInstrInfo &TII) {
+-  // Iterate through the BB until we hit a call instruction or we reach the end.
+-  for (MachineInstr &MI :
+-       llvm::make_early_inc_range(llvm::make_range(StartMI, MBB.end()))) {
+-    if (MI.isCall())
+-      break;
+-
+-    unsigned Opcode = MI.getOpcode();
+-
+-    // Only care of pseudo store instructions where SP is the base pointer.
+-    if (Opcode != AVR::STDSPQRr && Opcode != AVR::STDWSPQRr)
+-      continue;
+-
+-    assert(MI.getOperand(0).getReg() == AVR::SP &&
+-           "SP is expected as base pointer");
+-
+-    // Replace this instruction with a regular store. Use Y as the base
+-    // pointer since it is guaranteed to contain a copy of SP.
+-    unsigned STOpc =
+-        (Opcode == AVR::STDWSPQRr) ? AVR::STDWPtrQRr : AVR::STDPtrQRr;
++/// rewriteStackArgStores() places an SPREAD right after the call frame setup
++/// instruction \p MI, to load SP into the base register of the stack argument
++/// stores. Once \p MI is expanded, \p SrcReg already holds the same value as
++/// SP, so replace that SPREAD with a cheaper copy from \p SrcReg (or remove it
++/// if the base register is \p SrcReg itself).
++static void foldSPReadAfter(MachineBasicBlock &MBB,
++                            MachineBasicBlock::iterator MI,
++                            const TargetInstrInfo &TII, MCRegister SrcReg) {
++  MachineBasicBlock::iterator Next = next_nodbg(MI, MBB.end());
++  if (Next == MBB.end() || Next->getOpcode() != AVR::SPREAD)
++    return;
+ 
+-    MI.setDesc(TII.get(STOpc));
+-    MI.getOperand(0).setReg(AVR::R31R30);
+-  }
++  Register DstReg = Next->getOperand(0).getReg();
++  if (DstReg != SrcReg)
++    TII.copyPhysReg(MBB, Next, Next->getDebugLoc(), DstReg, SrcReg,
++                    /*KillSrc=*/false);
++  Next->eraseFromParent();
+ }
+ 
+ MachineBasicBlock::iterator AVRFrameLowering::eliminateCallFramePseudoInstr(
+@@ -350,6 +340,10 @@ MachineBasicBlock::iterator AVRFrameLowering::eliminateCallFramePseudoInstr(
+   const AVRInstrInfo &TII = *STI.getInstrInfo();
+ 
+   if (hasReservedCallFrame(MF)) {
++    // SP equals Y within the reserved call frame.
++    if (TII.isFrameSetup(*MI))
++      foldSPReadAfter(MBB, MI, TII, AVR::R29R28);
++
+     return MBB.erase(MI);
+   }
+ 
+@@ -379,9 +373,8 @@ MachineBasicBlock::iterator AVRFrameLowering::eliminateCallFramePseudoInstr(
+ 
+     BuildMI(MBB, MI, DL, TII.get(AVR::SPWRITE), AVR::SP).addReg(AVR::R31R30);
+ 
+-    // Make sure the remaining stack stores are converted to real store
+-    // instructions.
+-    fixStackStores(MBB, MI, TII);
++    // Z now holds the new SP.
++    foldSPReadAfter(MBB, MI, TII, AVR::R31R30);
+   } else {
+     assert(Opcode == TII.getCallFrameDestroyOpcode());
+ 
+@@ -425,6 +418,80 @@ void AVRFrameLowering::determineCalleeSaves(MachineFunction &MF,
+     SavedRegs.set(AVR::R28);
+   }
+ }
++
++/// Rewrite stores of outgoing stack arguments, if needed.
++///
++/// Instruction selection emits these stores as STDSPQRr / STDWSPQRr with SP as
++/// the base. If the call frame is reserved, Y equals SP during the call
++/// sequence and they're simply expanded into Y-based stores.
++///
++/// Otherwise SP gets adjusted through Z, but we can't rely on Z keeping that
++/// value until the call, since the register allocator may reuse it in between.
++/// So instead we read SP into a virtual register right after ADJCALLSTACKDOWN
++/// and use *that* as the base - this way the value stays correct even if the
++/// call frame ends up being reserved after all.
++static bool rewriteStackArgStores(MachineFunction &MF) {
++  const AVRSubtarget &STI = MF.getSubtarget<AVRSubtarget>();
++
++  // hasReservedCallFrame() depends on hasFP(), which in turn depends on
++  // AVRMachineFunctionInfo::HasSpills - and that's only set during register
++  // allocation. So at this point it may return false for a function that
++  // ends up with a reserved call frame after all, but never the other way
++  // around, i.e. true here means the call frame is definitely reserved.
++  if (!MF.getFrameInfo().hasCalls() ||
++      STI.getFrameLowering()->hasReservedCallFrame(MF))
++    return false;
++
++  const TargetInstrInfo &TII = *STI.getInstrInfo();
++  MachineRegisterInfo &MRI = MF.getRegInfo();
++  bool Changed = false;
++
++  for (MachineBasicBlock &MBB : MF) {
++    MachineInstr *Setup = nullptr;
++    Register Base;
++
++    for (MachineInstr &MI : llvm::make_early_inc_range(MBB)) {
++      if (TII.isFrameInstr(MI)) {
++        Setup = TII.isFrameSetup(MI) ? &MI : nullptr;
++        Base = Register();
++        continue;
++      }
++
++      unsigned Opcode = MI.getOpcode();
++
++      if (Opcode != AVR::STDSPQRr && Opcode != AVR::STDWSPQRr)
++        continue;
++
++      assert(Setup && "Stack argument store outside of a call sequence");
++
++      assert(MI.getOperand(0).getReg() == AVR::SP &&
++             "SP is expected as base pointer");
++
++      if (!Base) {
++        Base = MRI.createVirtualRegister(&AVR::PTRDISPREGSRegClass);
++
++        BuildMI(MBB, std::next(Setup->getIterator()), Setup->getDebugLoc(),
++                TII.get(AVR::SPREAD), Base)
++            .addReg(AVR::SP);
++      }
++
++      unsigned NewOpc =
++          (Opcode == AVR::STDWSPQRr) ? AVR::STDWPtrQRr : AVR::STDPtrQRr;
++
++      BuildMI(MBB, MI, MI.getDebugLoc(), TII.get(NewOpc))
++          .addReg(Base)
++          .add(MI.getOperand(1))
++          .add(MI.getOperand(2))
++          .setMemRefs(MI.memoperands());
++
++      MI.eraseFromParent();
++      Changed = true;
++    }
++  }
++
++  return Changed;
++}
++
+ /// The frame analyzer pass.
+ ///
+ /// Scans the function for allocas and used arguments
+@@ -434,6 +501,11 @@ struct AVRFrameAnalyzer : public MachineFunctionPass {
+   AVRFrameAnalyzer() : MachineFunctionPass(ID) {}
+ 
+   bool runOnMachineFunction(MachineFunction &MF) override {
++    analyzeFrame(MF);
++    return rewriteStackArgStores(MF);
++  }
++
++  void analyzeFrame(MachineFunction &MF) const {
+     const MachineFrameInfo &MFI = MF.getFrameInfo();
+     AVRMachineFunctionInfo *AFI = MF.getInfo<AVRMachineFunctionInfo>();
+ 
+@@ -455,7 +527,7 @@ struct AVRFrameAnalyzer : public MachineFunctionPass {
+     // If there are fixed frame indexes present, scan the function to see if
+     // they are really being used.
+     if (MFI.getNumFixedObjects() == 0) {
+-      return false;
++      return;
+     }
+ 
+     // Ok fixed frame indexes present, now scan the function to see if they
+@@ -477,13 +549,11 @@ struct AVRFrameAnalyzer : public MachineFunctionPass {
+ 
+           if (MFI.isFixedObjectIndex(MO.getIndex())) {
+             AFI->setHasStackArgs(true);
+-            return false;
++            return;
+           }
+         }
+       }
+     }
+-
+-    return false;
+   }
+ 
+   StringRef getPassName() const override { return "AVR Frame Analyzer"; }
+diff --git a/llvm/lib/Target/AVR/AVRFrameLowering.h b/llvm/lib/Target/AVR/AVRFrameLowering.h
+index 7baa5e9d6..d08b90e21 100644
+--- a/llvm/lib/Target/AVR/AVRFrameLowering.h
++++ b/llvm/lib/Target/AVR/AVRFrameLowering.h
+@@ -13,10 +13,12 @@
+ 
+ namespace llvm {
+ 
++class AVRSubtarget;
++
+ /// Utilities for creating function call frames.
+ class AVRFrameLowering : public TargetFrameLowering {
+ public:
+-  explicit AVRFrameLowering();
++  explicit AVRFrameLowering(const AVRSubtarget &STI);
+ 
+ public:
+   void emitPrologue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
+diff --git a/llvm/lib/Target/AVR/AVRISelDAGToDAG.cpp b/llvm/lib/Target/AVR/AVRISelDAGToDAG.cpp
+index 20d35340b..8997d0fb0 100644
+--- a/llvm/lib/Target/AVR/AVRISelDAGToDAG.cpp
++++ b/llvm/lib/Target/AVR/AVRISelDAGToDAG.cpp
+@@ -246,6 +246,16 @@ bool AVRDAGToDAGISel::SelectInlineAsmMemoryOperand(
+     return true;
+   }
+ 
++  // Select global addresses.
++  if (Op.getOpcode() == AVRISD::WRAPPER) {
++    SDValue Sub = Op.getOperand(0);
++    if (Sub.getOpcode() == ISD::TargetGlobalAddress &&
++        (Sub.getValueType() == MVT::i16 || Sub.getValueType() == MVT::i8)) {
++      OutOps.push_back(Sub);
++      return false;
++    }
++  }
++
+   // If Op is add 'register, immediate' and
+   // register is either virtual register or register of PTRDISPREGSRegClass
+   if (Op->getOpcode() == ISD::ADD || Op->getOpcode() == ISD::SUB) {
+diff --git a/llvm/lib/Target/AVR/AVRISelLowering.cpp b/llvm/lib/Target/AVR/AVRISelLowering.cpp
+index 25ad9eccb..c17558059 100644
+--- a/llvm/lib/Target/AVR/AVRISelLowering.cpp
++++ b/llvm/lib/Target/AVR/AVRISelLowering.cpp
+@@ -54,7 +54,7 @@ AVRTargetLowering::AVRTargetLowering(const AVRTargetMachine &TM,
+   setOperationAction(ISD::STACKSAVE, MVT::Other, Expand);
+   setOperationAction(ISD::STACKRESTORE, MVT::Other, Expand);
+   setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i8, Expand);
+-  setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i16, Expand);
++  setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i16, Custom);
+ 
+   setOperationAction(ISD::INLINEASM, MVT::Other, Custom);
+ 
+@@ -667,6 +667,15 @@ SDValue AVRTargetLowering::getAVRCmp(SDValue LHS, SDValue RHS, ISD::CondCode CC,
+         break;
+       }
+       default: {
++        if (C->getConstantIntValue()->isMaxValue(true)) {
++          // Applying this optimization requires calculating rhs+1, which we
++          // can't do if that overflows. Swap operands and reverse the
++          // branching condition instead.
++          std::swap(LHS, RHS);
++          CC = ISD::SETLT;
++          break;
++        }
++
+         // Turn lhs < rhs with lhs constant into rhs >= lhs+1, this allows
+         // us to  fold the constant into the cmp instruction.
+         RHS = DAG.getSignedConstant(C->getSExtValue() + 1, DL, VT);
+@@ -710,15 +719,17 @@ SDValue AVRTargetLowering::getAVRCmp(SDValue LHS, SDValue RHS, ISD::CondCode CC,
+     break;
+   }
+   case ISD::SETUGT: {
+-    // Turn lhs < rhs with lhs constant into rhs >= lhs+1, this allows us to
+-    // fold the constant into the cmp instruction.
++    // Turn `lhs > rhs` with constant rhs into `lhs >= rhs + 1`, because this
++    // allows us to fold the constant into the cmp instruction.
+     if (const ConstantSDNode *C = dyn_cast<ConstantSDNode>(RHS)) {
+-      // Doing a "icmp ugt i16 65535, %0" comparison should have been converted
+-      // already to something else. Assert to make sure this assumption holds.
+-      assert((!C->isAllOnes()) && "integer overflow in comparison transform");
+-      RHS = DAG.getConstant(C->getZExtValue() + 1, DL, VT);
+-      CC = ISD::SETUGE;
+-      break;
++      if (C->getConstantIntValue()->isMaxValue(false)) {
++        // Applying this optimization requires calculating rhs+1, which we can't
++        // do if that overflows; it can happen during i128->i64 lowering.
++      } else {
++        RHS = DAG.getConstant(C->getZExtValue() + 1, DL, VT);
++        CC = ISD::SETUGE;
++        break;
++      }
+     }
+     // Swap operands and reverse the branching condition.
+     std::swap(LHS, RHS);
+@@ -919,8 +930,26 @@ SDValue AVRTargetLowering::LowerINLINEASM(SDValue Op, SelectionDAG &DAG) const {
+   return New;
+ }
+ 
++// The stack pointer of the AVR points to the first free byte, one below the
++// last byte pushed.  So the lowest address of an object on top of the stack is
++// SP + 1; the generic expansion returns SP itself.
++SDValue AVRTargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
++                                                   SelectionDAG &DAG) const {
++  SDLoc DL(Op);
++  SDValue Chain = DAG.getCALLSEQ_START(Op.getOperand(0), 0, 0, DL);
++  SDValue SP = DAG.getCopyFromReg(Chain, DL, AVR::SP, MVT::i16);
++  SDValue NewSP = DAG.getNode(ISD::SUB, DL, MVT::i16, SP, Op.getOperand(1));
++  Chain = DAG.getCopyToReg(SP.getValue(1), DL, AVR::SP, NewSP);
++  Chain = DAG.getCALLSEQ_END(Chain, 0, 0, SDValue(), DL);
++  SDValue Addr = DAG.getNode(ISD::ADD, DL, MVT::i16, NewSP,
++                             DAG.getConstant(1, DL, MVT::i16));
++  return DAG.getMergeValues({Addr, Chain}, DL);
++}
++
+ SDValue AVRTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
+   switch (Op.getOpcode()) {
++  case ISD::DYNAMIC_STACKALLOC:
++    return LowerDYNAMIC_STACKALLOC(Op, DAG);
+   default:
+     llvm_unreachable("Don't know how to custom lower this!");
+   case ISD::SHL:
+@@ -1141,6 +1170,25 @@ bool AVRTargetLowering::isOffsetFoldingLegal(
+   return true;
+ }
+ 
++void AVRTargetLowering::AdjustInstrPostInstrSelection(MachineInstr &MI,
++                                                      SDNode *Node) const {
++  switch (MI.getOpcode()) {
++  // They may be expanded into a sequence that computes the new SP in R31R30
++  // (see AVRFrameLowering::eliminateCallFramePseudoInstr). If this
++  // happens, we need to add R31R30 into this instruction's defs, so that the
++  // register allocator doesn't keep any value in it across this instruction.
++  case AVR::ADJCALLSTACKDOWN:
++  case AVR::ADJCALLSTACKUP:
++    if (MI.getOperand(0).getImm() != 0)
++      MI.addOperand(MachineOperand::CreateReg(AVR::R31R30, /*isDef=*/true,
++                                              /*isImp=*/true, /*isKill=*/false,
++                                              /*isDead=*/true));
++    break;
++  default:
++    assert(false && "Unexpected instruction with a post-isel hook");
++  }
++}
++
+ //===----------------------------------------------------------------------===//
+ //             Formal Arguments Calling Convention Implementation
+ //===----------------------------------------------------------------------===//
+@@ -2255,7 +2303,7 @@ MachineBasicBlock *AVRTargetLowering::insertAtomicArithmeticOp(
+   //   out SREG, r0
+ 
+   const TargetRegisterClass *RC =
+-      (Width == 8) ? &AVR::GPR8RegClass : &AVR::DREGSRegClass;
++      (Width == 8) ? &AVR::GPR8RegClass : &AVR::DREGSNOZRegClass;
+   unsigned LoadOpcode = (Width == 8) ? AVR::LDRdPtr : AVR::LDWRdPtr;
+   unsigned StoreOpcode = (Width == 8) ? AVR::STPtrRr : AVR::STWPtrRr;
+ 
+diff --git a/llvm/lib/Target/AVR/AVRISelLowering.h b/llvm/lib/Target/AVR/AVRISelLowering.h
+index 2ae22b2d8..1376571b2 100644
+--- a/llvm/lib/Target/AVR/AVRISelLowering.h
++++ b/llvm/lib/Target/AVR/AVRISelLowering.h
+@@ -63,6 +63,9 @@ public:
+   EmitInstrWithCustomInserter(MachineInstr &MI,
+                               MachineBasicBlock *MBB) const override;
+ 
++  void AdjustInstrPostInstrSelection(MachineInstr &MI,
++                                     SDNode *Node) const override;
++
+   ConstraintType getConstraintType(StringRef Constraint) const override;
+ 
+   ConstraintWeight
+@@ -105,6 +108,7 @@ private:
+   SDValue LowerBlockAddress(SDValue Op, SelectionDAG &DAG) const;
+   SDValue LowerBR_CC(SDValue Op, SelectionDAG &DAG) const;
+   SDValue LowerINLINEASM(SDValue Op, SelectionDAG &DAG) const;
++  SDValue LowerDYNAMIC_STACKALLOC(SDValue Op, SelectionDAG &DAG) const;
+   SDValue LowerSELECT_CC(SDValue Op, SelectionDAG &DAG) const;
+   SDValue LowerSETCC(SDValue Op, SelectionDAG &DAG) const;
+   SDValue LowerVASTART(SDValue Op, SelectionDAG &DAG) const;
+diff --git a/llvm/lib/Target/AVR/AVRInstrInfo.td b/llvm/lib/Target/AVR/AVRInstrInfo.td
+index 958e1383a..7a31b8a99 100644
+--- a/llvm/lib/Target/AVR/AVRInstrInfo.td
++++ b/llvm/lib/Target/AVR/AVRInstrInfo.td
+@@ -339,19 +339,18 @@ def AVR_COND_PL : PatLeaf<(i8 7)>;
+ // pointer before prolog-epilog rewriting occurs.
+ // Pessimistically assume ADJCALLSTACKDOWN / ADJCALLSTACKUP will become
+ // sub / add which can clobber SREG.
+-let Defs = [SP, SREG], Uses = [SP] in {
++// R31R30 is used to update SP during expansion, while it's unused if no
++// expansion happens (see AVRFrameLowering::eliminateCallFramePseudoInst). It
++// is usually free because it is a call-clobbered register, but we set it as a
++// def via a post ISel hook, since the register allocator might use it in rare
++// cases.
++let Defs = [SP, SREG], Uses = [SP], hasSideEffects = 1, hasPostISelHook = 1 in {
+   def ADJCALLSTACKDOWN : Pseudo<(outs), (ins i16imm:$amt, i16imm:$amt2),
+                                 "#ADJCALLSTACKDOWN",
+                                 [(AVRcallseq_start timm:$amt, timm:$amt2)]>;
+-
+-  // R31R30 is used to update SP. It is normally free because it is a
+-  // call-clobbered register but it is necessary to set it as a def as the
+-  // register allocator might use it in rare cases (for rematerialization, it
+-  // seems). hasSideEffects needs to be set to true so this instruction isn't
+-  // considered dead.
+-  let Defs = [R31R30], hasSideEffects = 1 in def ADJCALLSTACKUP
+-      : Pseudo<(outs), (ins i16imm:$amt1, i16imm:$amt2),
+-               "#ADJCALLSTACKUP", [(AVRcallseq_end timm:$amt1, timm:$amt2)]>;
++  def ADJCALLSTACKUP : Pseudo<(outs), (ins i16imm:$amt1, i16imm:$amt2),
++                              "#ADJCALLSTACKUP",
++                              [(AVRcallseq_end timm:$amt1, timm:$amt2)]>;
+ }
+ 
+ //===----------------------------------------------------------------------===//
+@@ -871,7 +870,7 @@ let isReMaterializable = 1 in {
+ }
+ 
+ // Load from data space into register.
+-let canFoldAsLoad = 1, isReMaterializable = 1 in {
++let mayLoad = 1, isReMaterializable = 1 in {
+   def LDSRdK : F32DM<0b0, (outs GPR8:$rd), (ins imm16:$k), "lds\t$rd, $k",
+                      [(set i8:$rd, (load imm:$k))]>,
+                Requires<[HasSRAM, HasNonTinyEncoding]>;
+@@ -892,7 +891,7 @@ let canFoldAsLoad = 1, isReMaterializable = 1 in {
+ }
+ 
+ // Indirect loads.
+-let canFoldAsLoad = 1, isReMaterializable = 1 in {
++let mayLoad = 1, isReMaterializable = 1 in {
+   def LDRdPtr : FSTLD<0, 0b00, (outs GPR8:$reg), (ins PTRREGS:$ptrreg),
+                       "ld\t$reg, $ptrreg",
+                       [(set GPR8:$reg, (load i16:$ptrreg))]>,
+@@ -907,10 +906,11 @@ let canFoldAsLoad = 1, isReMaterializable = 1 in {
+   //   ld    Rd,   P+
+   //   ld    Rd+1, P+
+   //   subiw P,    2
+-  let Constraints = "@earlyclobber $reg" in def LDWRdPtr
+-      : Pseudo<(outs DREGS:$reg), (ins PTRDISPREGS:$ptrreg),
+-                "ldw\t$reg, $ptrreg", [(set i16:$reg, (load i16:$ptrreg))]>,
+-      Requires<[HasSRAM]>;
++  let Constraints = "@earlyclobber $reg" in
++  def LDWRdPtr : Pseudo<(outs DREGSNOZ:$reg), (ins PTRDISPREGS:$ptrreg),
++                        "ldw\t$reg, $ptrreg",
++                        [(set i16:$reg, (load i16:$ptrreg))]>,
++                 Requires<[HasSRAM]>;
+ }
+ 
+ // Indirect loads (with postincrement or predecrement).
+@@ -943,7 +943,7 @@ let mayLoad = 1, hasSideEffects = 0,
+ }
+ 
+ // Load indirect with displacement operations.
+-let canFoldAsLoad = 1, isReMaterializable = 1 in {
++let mayLoad = 1, isReMaterializable = 1 in {
+   def LDDRdPtrQ : FSTDLDD<0, (outs GPR8:$reg), (ins memri:$memri),
+                           "ldd\t$reg, $memri",
+                           [(set i8:$reg, (load addr:$memri))]>,
+@@ -960,7 +960,7 @@ let canFoldAsLoad = 1, isReMaterializable = 1 in {
+   //   ld    Rd+1, P+
+   //   subiw P,    q+2
+   let Constraints = "@earlyclobber $dst" in
+-  def LDDWRdPtrQ : Pseudo<(outs DREGS:$dst), (ins memri:$memri),
++  def LDDWRdPtrQ : Pseudo<(outs DREGSNOZ:$dst), (ins memri:$memri),
+                           "lddw\t$dst, $memri",
+                           [(set i16:$dst, (load addr:$memri))]>,
+                    Requires<[HasSRAM]>;
+@@ -981,20 +981,23 @@ let canFoldAsLoad = 1, isReMaterializable = 1 in {
+   // The pseudo expansion pass trivially expands this into LDDWRdPtrQ.
+   //
+   // This instruction may be removed once PR13375 is fixed.
+-  let mayLoad = 1, hasSideEffects = 0 in
++  let hasSideEffects = 0 in
+   def LDDWRdYQ : Pseudo<(outs DREGS:$dst), (ins memri:$memri),
+                         "lddw\t$dst, $memri", []>,
+                  Requires<[HasSRAM]>;
+ }
+ 
++let mayLoad = 1, isReMaterializable = 1 in
+ class AtomicLoad<PatFrag Op, RegisterClass DRC, RegisterClass PTRRC>
+     : Pseudo<(outs DRC:$rd), (ins PTRRC:$rr), "atomic_op",
+              [(set DRC:$rd, (Op i16:$rr))]>;
+ 
++let mayStore = 1 in
+ class AtomicStore<PatFrag Op, RegisterClass DRC, RegisterClass PTRRC>
+     : Pseudo<(outs), (ins PTRRC:$rd, DRC:$rr), "atomic_op",
+              [(Op DRC:$rr, i16:$rd)]>;
+ 
++let mayLoad = 1, mayStore = 1 in
+ class AtomicLoadOp<PatFrag Op, RegisterClass DRC, RegisterClass PTRRC>
+     : Pseudo<(outs DRC:$rd), (ins PTRRC:$rr, DRC:$operand), "atomic_op",
+              [(set DRC:$rd, (Op i16:$rr, DRC:$operand))]>;
+@@ -1009,13 +1012,13 @@ class AtomicLoadOp<PatFrag Op, RegisterClass DRC, RegisterClass PTRRC>
+ // which require PTRDISPREGS.
+ 
+ def AtomicLoad8 : AtomicLoad<atomic_load_nonext_8, GPR8, PTRREGS>;
+-def AtomicLoad16 : AtomicLoad<atomic_load_nonext_16, DREGS, PTRDISPREGS>;
++def AtomicLoad16 : AtomicLoad<atomic_load_nonext_16, DREGSNOZ, PTRDISPREGS>;
+ 
+ def AtomicStore8 : AtomicStore<atomic_store_8, GPR8, PTRREGS>;
+-def AtomicStore16 : AtomicStore<atomic_store_16, DREGS, PTRDISPREGS>;
++def AtomicStore16 : AtomicStore<atomic_store_16, DREGSNOZ, PTRDISPREGS>;
+ 
+ class AtomicLoadOp8<PatFrag Op> : AtomicLoadOp<Op, GPR8, PTRREGS>;
+-class AtomicLoadOp16<PatFrag Op> : AtomicLoadOp<Op, DREGS, PTRDISPREGS>;
++class AtomicLoadOp16<PatFrag Op> : AtomicLoadOp<Op, DREGSNOZ, PTRDISPREGS>;
+ 
+ let usesCustomInserter=1 in {
+   def AtomicLoadAdd8 : AtomicLoadOp8<atomic_load_add_i8>;
+@@ -1034,20 +1037,23 @@ def AtomicFence
+     : Pseudo<(outs), (ins), "atomic_fence", [(atomic_fence timm, timm)]>;
+ 
+ // Indirect store from register to data space.
+-def STSKRr : F32DM<0b1, (outs), (ins imm16:$k, GPR8:$rd), "sts\t$k, $rd",
+-                   [(store i8:$rd, imm:$k)]>,
+-             Requires<[HasSRAM, HasNonTinyEncoding]>;
++let mayStore = 1 in {
++  def STSKRr : F32DM<0b1, (outs), (ins imm16:$k, GPR8:$rd), "sts\t$k, $rd",
++                     [(store i8:$rd, imm:$k)]>,
++               Requires<[HasSRAM, HasNonTinyEncoding]>;
+ 
+-// Store from register to data space, which is only available on AVRTiny.
+-def STSKRrTiny : FLDSSTSTINY<0b1, (outs), (ins imm7tiny:$k, LD8:$rd),
+-                             "sts\t$k, $rd", [(store i8:$rd, imm:$k)]>,
+-                 Requires<[HasSRAM, HasTinyEncoding]>;
++  // Store from register to data space, which is only available on AVRTiny.
++  def STSKRrTiny : FLDSSTSTINY<0b1, (outs), (ins imm7tiny:$k, LD8:$rd),
++                               "sts\t$k, $rd", [(store i8:$rd, imm:$k)]>,
++                   Requires<[HasSRAM, HasTinyEncoding]>;
++}
+ 
+ // STSW K+1:K, Rr+1:Rr
+ //
+ // Expands to:
+ // sts Rr+1, (K+1:K) + 1
+ // sts Rr,   (K+1:K)
++let mayStore = 1 in
+ def STSWKRr : Pseudo<(outs), (ins i16imm:$dst, DREGS:$src),
+                      "stsw\t$dst, $src", [(store i16:$src, imm:$dst)]>,
+               Requires<[HasSRAM, HasNonTinyEncoding]>;
+@@ -1055,6 +1061,7 @@ def STSWKRr : Pseudo<(outs), (ins i16imm:$dst, DREGS:$src),
+ // Indirect stores.
+ // ST P, Rr
+ // Stores the value of Rr into the location addressed by pointer P.
++let mayStore = 1 in
+ def STPtrRr : FSTLD<1, 0b00, (outs), (ins PTRREGS:$ptrreg, GPR8:$reg),
+                     "st\t$ptrreg, $reg", [(store GPR8:$reg, i16:$ptrreg)]>,
+               Requires<[HasSRAM]>;
+@@ -1069,12 +1076,13 @@ def STPtrRr : FSTLD<1, 0b00, (outs), (ins PTRREGS:$ptrreg, GPR8:$reg),
+ //   st    P+, Rr
+ //   st    P+, Rr+1
+ //   subiw P,  q+2
+-def STWPtrRr : Pseudo<(outs), (ins PTRDISPREGS:$ptrreg, DREGS:$reg),
++let mayStore = 1 in
++def STWPtrRr : Pseudo<(outs), (ins PTRDISPREGS:$ptrreg, DREGSNOZ:$reg),
+                       "stw\t$ptrreg, $reg", [(store i16:$reg, i16:$ptrreg)]>,
+                Requires<[HasSRAM]>;
+ 
+ // Indirect stores (with postincrement or predecrement).
+-let Constraints = "$ptrreg = $base_wb,@earlyclobber $base_wb" in {
++let mayStore = 1, Constraints = "$ptrreg = $base_wb,@earlyclobber $base_wb" in {
+ 
+   // ST P+, Rr
+   // Stores the value of Rr into the location addressed by pointer P.
+@@ -1130,6 +1138,7 @@ let Constraints = "$ptrreg = $base_wb,@earlyclobber $base_wb" in {
+ // STD P+q, Rr
+ // Stores the value of Rr into the location addressed by pointer P with a
+ // displacement of q. Does not modify P.
++let mayStore = 1 in
+ def STDPtrQRr : FSTDLDD<1, (outs), (ins memri:$memri, GPR8:$reg),
+                         "std\t$memri, $reg", [(store i8:$reg, addr:$memri)]>,
+                 Requires<[HasSRAM, HasNonTinyEncoding]>;
+@@ -1146,17 +1155,16 @@ def STDPtrQRr : FSTDLDD<1, (outs), (ins memri:$memri, GPR8:$reg),
+ //   st    P+, Rr
+ //   st    P+, Rr+1
+ //   subiw P,  q+2
++let mayStore = 1 in
+ def STDWPtrQRr : Pseudo<(outs), (ins memri:$memri, DREGS:$src),
+                         "stdw\t$memri, $src", [(store i16:$src, addr:$memri)]>,
+                  Requires<[HasSRAM]>;
+ 
+ // Load program memory operations.
+-let canFoldAsLoad = 1, isReMaterializable = 1, mayLoad = 1,
+-    hasSideEffects = 0 in {
+-  let Defs = [R0],
+-      Uses = [R31R30] in def LPM
+-      : F16<0b1001010111001000, (outs), (ins), "lpm", []>,
+-      Requires<[HasLPM]>;
++let isReMaterializable = 1, mayLoad = 1, hasSideEffects = 0 in {
++  let Defs = [R0], Uses = [R31R30] in
++      def LPM : F16<0b1001010111001000, (outs), (ins), "lpm", []>,
++                Requires<[HasLPM]>;
+ 
+   // These pseudo instructions are combination of the OUT and LPM instructions.
+   let Defs = [R0] in {
+@@ -1164,20 +1172,22 @@ let canFoldAsLoad = 1, isReMaterializable = 1, mayLoad = 1,
+                   Requires<[HasLPM]>;
+ 
+     let Constraints = "@earlyclobber $dst" in
+-    def LPMWRdZ : Pseudo<(outs DREGS:$dst), (ins ZREG:$z), "lpmw\t$dst, $z", []>,
++    def LPMWRdZ : Pseudo<(outs DREGSNOZ:$dst), (ins ZREG:$z), "lpmw\t$dst, $z", []>,
+                   Requires<[HasLPM]>;
+   }
+ 
+   def LPMRdZ : FLPMX<0, 0, (outs GPR8:$rd), (ins ZREG:$z), "lpm\t$rd, $z", []>,
+                Requires<[HasLPMX]>;
++}
+ 
++let mayLoad = 1, hasSideEffects = 0 in {
+   // Load program memory, while postincrementing the Z register.
+   let Defs = [R31R30] in {
+     def LPMRdZPi : FLPMX<0, 1, (outs GPR8:$rd), (ins ZREG:$z),
+                          "lpm\t$rd, $z+", []>,
+                    Requires<[HasLPMX]>;
+ 
+-    def LPMWRdZPi : Pseudo<(outs DREGS:$dst), (ins ZREG:$z),
++    def LPMWRdZPi : Pseudo<(outs DREGSNOZ:$dst), (ins ZREG:$z),
+                            "lpmw\t$dst, $z+", []>,
+                     Requires<[HasLPMX]>;
+   }
+@@ -1199,13 +1209,13 @@ let mayLoad = 1, hasSideEffects = 0 in {
+                   Requires<[HasELPMX]>;
+ 
+   // These pseudo instructions are combination of the OUT and ELPM instructions.
+-  let Defs = [R0] in {
++  let Defs = [R0], mayStore = 1 in {
+     def ELPMBRdZ : Pseudo<(outs GPR8:$dst), (ins ZREG:$z, LD8:$p),
+                           "elpmb\t$dst, $z, $p", []>,
+                    Requires<[HasELPM]>;
+ 
+     let Constraints = "@earlyclobber $dst" in
+-    def ELPMWRdZ : Pseudo<(outs DREGS:$dst), (ins ZREG:$z, LD8:$p),
++    def ELPMWRdZ : Pseudo<(outs DREGSNOZ:$dst), (ins ZREG:$z, LD8:$p),
+                           "elpmw\t$dst, $z, $p", []>,
+                    Requires<[HasELPM]>;
+   }
+@@ -1216,15 +1226,15 @@ let mayLoad = 1, hasSideEffects = 0 in {
+                             "elpmb\t$dst, $z+, $p", []>,
+                      Requires<[HasELPMX]>;
+ 
+-    def ELPMWRdZPi : Pseudo<(outs DREGS:$dst), (ins ZREG:$z, LD8:$p),
++    def ELPMWRdZPi : Pseudo<(outs DREGSNOZ:$dst), (ins ZREG:$z, LD8:$p),
+                             "elpmw\t$dst, $z+, $p", []>,
+                      Requires<[HasELPMX]>;
+   }
+ }
+ 
+ // Store program memory operations.
+-let Uses = [R1, R0] in {
+-  let Uses = [R31R30, R1, R0] in
++let Uses = [R1, R0], mayStore = 1 in {
++  let Uses = [R31R30] in
+   def SPM : F16<0b1001010111101000, (outs), (ins), "spm", []>,
+             Requires<[HasSPM]>;
+ 
+@@ -1234,7 +1244,7 @@ let Uses = [R1, R0] in {
+ }
+ 
+ // Read data from IO location operations.
+-let canFoldAsLoad = 1, isReMaterializable = 1 in {
++let mayLoad = 1 in {
+   def INRdA : FIORdA<(outs GPR8:$rd), (ins imm_port6:$A), "in\t$rd, $A",
+                      [(set i8:$rd, (load ioaddr8:$A))]>;
+ 
+@@ -1243,11 +1253,13 @@ let canFoldAsLoad = 1, isReMaterializable = 1 in {
+ }
+ 
+ // Write data to IO location operations.
+-def OUTARr : FIOARr<(outs), (ins imm_port6:$A, GPR8:$rr), "out\t$A, $rr",
+-                    [(store i8:$rr, ioaddr8:$A)]>;
++let mayStore = 1 in {
++  def OUTARr : FIOARr<(outs), (ins imm_port6:$A, GPR8:$rr), "out\t$A, $rr",
++                      [(store i8:$rr, ioaddr8:$A)]>;
+ 
+-def OUTWARr : Pseudo<(outs), (ins imm_port6:$dst, DREGS:$src),
+-                     "outw\t$dst, $src", [(store i16:$src, ioaddr16:$dst)]>;
++  def OUTWARr : Pseudo<(outs), (ins imm_port6:$dst, DREGS:$src),
++                       "outw\t$dst, $src", [(store i16:$src, ioaddr16:$dst)]>;
++}
+ 
+ // Stack push/pop operations.
+ let Defs = [SP], Uses = [SP], hasSideEffects = 0 in {
+@@ -1272,17 +1284,19 @@ let Defs = [SP], Uses = [SP], hasSideEffects = 0 in {
+ }
+ 
+ // Read-Write-Modify (RMW) instructions.
+-def XCHZRd : FZRd<0b100, (outs GPR8:$rd), (ins ZREG:$z), "xch\t$z, $rd", []>,
+-             Requires<[SupportsRMW]>;
++let mayLoad = 1, mayStore = 1 in {
++  def XCHZRd : FZRd<0b100, (outs GPR8:$rd), (ins ZREG:$z), "xch\t$z, $rd", []>,
++               Requires<[SupportsRMW]>;
+ 
+-def LASZRd : FZRd<0b101, (outs GPR8:$rd), (ins ZREG:$z), "las\t$z, $rd", []>,
+-             Requires<[SupportsRMW]>;
++  def LASZRd : FZRd<0b101, (outs GPR8:$rd), (ins ZREG:$z), "las\t$z, $rd", []>,
++               Requires<[SupportsRMW]>;
+ 
+-def LACZRd : FZRd<0b110, (outs GPR8:$rd), (ins ZREG:$z), "lac\t$z, $rd", []>,
+-             Requires<[SupportsRMW]>;
++  def LACZRd : FZRd<0b110, (outs GPR8:$rd), (ins ZREG:$z), "lac\t$z, $rd", []>,
++               Requires<[SupportsRMW]>;
+ 
+-def LATZRd : FZRd<0b111, (outs GPR8:$rd), (ins ZREG:$z), "lat\t$z, $rd", []>,
+-             Requires<[SupportsRMW]>;
++  def LATZRd : FZRd<0b111, (outs GPR8:$rd), (ins ZREG:$z), "lat\t$z, $rd", []>,
++               Requires<[SupportsRMW]>;
++}
+ 
+ //===----------------------------------------------------------------------===//
+ // Bit and bit-test instructions
+@@ -1375,21 +1389,23 @@ def SWAPRd : FRd<0b1001, 0b0100010, (outs GPR8:$rd), (ins GPR8:$src),
+ // IO register bit set/clear operations.
+ //: TODO: add patterns when popcount(imm)==2 to be expanded with 2 sbi/cbi
+ // instead of in+ori+out which requires one more instr.
+-def SBIAb : FIOBIT<0b10, (outs), (ins imm_port5:$addr, i8imm:$b),
+-                   "sbi\t$addr, $b",
+-                   [(store(or(i8(load lowioaddr8:$addr)), iobitpos8:$b),
+-                     lowioaddr8:$addr)]>;
+-
+-def CBIAb : FIOBIT<0b00, (outs), (ins imm_port5:$addr, i8imm :$b),
+-                   "cbi\t$addr, $b",
+-                   [(store(and(i8(load lowioaddr8:$addr)), iobitposn8:$b),
+-                     lowioaddr8:$addr)]>;
++let mayStore = 1 in {
++  def SBIAb : FIOBIT<0b10, (outs), (ins imm_port5:$addr, i8imm:$b),
++                     "sbi\t$addr, $b",
++                     [(store(or(i8(load lowioaddr8:$addr)), iobitpos8:$b),
++                       lowioaddr8:$addr)]>;
++
++  def CBIAb : FIOBIT<0b00, (outs), (ins imm_port5:$addr, i8imm :$b),
++                     "cbi\t$addr, $b",
++                     [(store(and(i8(load lowioaddr8:$addr)), iobitposn8:$b),
++                       lowioaddr8:$addr)]>;
++}
+ 
+ // Status register bit load/store operations.
+-let Defs = [SREG] in
++let Defs = [SREG], hasSideEffects = 1 in
+ def BST : FRdB<0b01, (outs), (ins GPR8:$rd, i8imm:$b), "bst\t$rd, $b", []>;
+ 
+-let Constraints = "$src = $rd", Uses = [SREG] in
++let Constraints = "$src = $rd", Uses = [SREG], hasSideEffects = 0 in
+ def BLD : FRdB<0b00, (outs GPR8:$rd), (ins GPR8:$src, i8imm:$b), "bld\t$rd, $b",
+                []>;
+ 
+@@ -1415,7 +1431,7 @@ def ROL : InstAlias<"rol\t$rd", (ADCRdRr GPR8 : $rd, GPR8 : $rd)>;
+ // Sets all bits in a register.
+ def : InstAlias<"ser\t$rd", (LDIRdK LD8 : $rd, 0xff), 0>;
+ 
+-let hasSideEffects=1 in {
++let hasSideEffects = 1 in {
+   let Defs = [SREG] in def BSETs : FS<0, (outs), (ins i8imm:$s), "bset\t$s", []>;
+   let Defs = [SREG] in def BCLRs : FS<1, (outs), (ins i8imm:$s), "bclr\t$s", []>;
+ }
+@@ -1499,22 +1515,34 @@ let Defs = [SREG], hasSideEffects = 0 in
+ def FRMIDX : Pseudo<(outs DLDREGS:$dst), (ins DLDREGS:$src, i16imm:$src2),
+                     "frmidx\t$dst, $src, $src2", []>;
+ 
++// The instructions STDSPQRr and STDWSPQRr are used to store to the stack
++// frame. The most accurate implementation would be to load the SP into
++// a temporary pointer variable and then STDPtrQRr. However for efficiency,
++// we assume that R29R28 contains the current call frame pointer.
++// However in the PEI pass we sometimes rewrite a ADJCALLSTACKDOWN pseudo,
++// plus one or more STDSPQRr/STDWSPQRr pseudo instructions to use Z for a
++// stack adjustment then as a base pointer. To avoid corruption, we thus
++// specify special classes of registers, like GPR8 and DREGS, but with
++// the Z register removed, as the source/input to these instructions.
+ // This pseudo is either converted to a regular store or a push which clobbers
+ // SP.
+-def STDSPQRr : StorePseudo<(outs), (ins memspi:$dst, GPR8:$src),
+-                           "stdstk\t$dst, $src", [(store i8:$src, addr:$dst)]>;
++let Defs = [SP], Uses = [SP], hasSideEffects = 0, mayStore = 1 in
++def STDSPQRr : StorePseudo<(outs), (ins memspi:$dst, GPR8NOZ:$src),
++                           "stdstk\t$dst, $src", []>;
+ 
++// See the comment on STDSPQRr.
+ // This pseudo is either converted to a regular store or a push which clobbers
+ // SP.
+-def STDWSPQRr : StorePseudo<(outs), (ins memspi:$dt, DREGS:$src),
+-                            "stdwstk\t$dt, $src", [(store i16:$src, addr:$dt)]>;
++let Defs = [SP], Uses = [SP], hasSideEffects = 0, mayStore = 1 in
++def STDWSPQRr : StorePseudo<(outs), (ins memspi:$dt, DREGSNOZ:$src),
++                            "stdwstk\t$dt, $src", []>;
+ 
+ // SP read/write pseudos.
+-let hasSideEffects = 0  in {
+-  let Uses = [SP] in
++let hasSideEffects = 0 in {
++  let Uses = [SP], mayLoad = 1 in
+   def SPREAD : Pseudo<(outs DREGS:$dst), (ins GPRSP:$src), "spread\t$dst, $src",
+                       []>;
+-  let Defs = [SP] in
++  let Defs = [SP], mayStore = 1 in
+   def SPWRITE : Pseudo<(outs GPRSP:$dst), (ins DREGS:$src),
+                        "spwrite\t$dst, $src", []>;
+ }
+diff --git a/llvm/lib/Target/AVR/AVRMCInstLower.cpp b/llvm/lib/Target/AVR/AVRMCInstLower.cpp
+index f4bddfdac..4891c94c3 100644
+--- a/llvm/lib/Target/AVR/AVRMCInstLower.cpp
++++ b/llvm/lib/Target/AVR/AVRMCInstLower.cpp
+@@ -38,7 +38,10 @@ AVRMCInstLower::lowerSymbolOperand(const MachineOperand &MO, MCSymbol *Sym,
+         Expr, MCConstantExpr::create(MO.getOffset(), Ctx), Ctx);
+   }
+ 
+-  bool IsFunction = MO.isGlobal() && isa<Function>(MO.getGlobal());
++  // Look through aliases so that an alias to a function also gets a
++  // program-memory relocation.
++  bool IsFunction = MO.isGlobal() && isa_and_nonnull<Function>(
++                                         MO.getGlobal()->getAliaseeObject());
+ 
+   if (TF & AVRII::MO_LO) {
+     if (IsFunction) {
+diff --git a/llvm/lib/Target/AVR/AVRRegisterInfo.cpp b/llvm/lib/Target/AVR/AVRRegisterInfo.cpp
+index 051affe71..3ab18f099 100644
+--- a/llvm/lib/Target/AVR/AVRRegisterInfo.cpp
++++ b/llvm/lib/Target/AVR/AVRRegisterInfo.cpp
+@@ -272,7 +272,14 @@ bool AVRRegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
+     Offset = MaxOffset;
+   }
+ 
+-  MI.getOperand(FIOperandNum).ChangeToRegister(AVR::R29R28, false);
++  // STDSPQRr and STDWSPQRr expect an SP-based address and are expanded by
++  // rewriting the base to the frame pointer.
++  MI.getOperand(FIOperandNum)
++      .ChangeToRegister(MI.getOpcode() == AVR::STDSPQRr ||
++                                MI.getOpcode() == AVR::STDWSPQRr
++                            ? Register(AVR::SP)
++                            : Register(AVR::R29R28),
++                        false);
+   assert(isUInt<6>(Offset) && "Offset is out of range");
+   MI.getOperand(FIOperandNum + 1).ChangeToImmediate(Offset);
+   return false;
+diff --git a/llvm/lib/Target/AVR/AVRRegisterInfo.td b/llvm/lib/Target/AVR/AVRRegisterInfo.td
+index 21b4aedea..98744567d 100644
+--- a/llvm/lib/Target/AVR/AVRRegisterInfo.td
++++ b/llvm/lib/Target/AVR/AVRRegisterInfo.td
+@@ -207,6 +207,31 @@ def PTRDISPREGS : RegisterClass<"AVR", [i16], 8, (add R31R30, R29R28), ptr>;
+ // model this using a register class containing only the Z register.
+ def ZREG : RegisterClass<"AVR", [i16], 8, (add R31R30)>;
+ 
++// general registers excluding Z register lo/hi, these are the only
++// registers that are always safe for STDSPQr instructions
++def GPR8NOZ : RegisterClass<"AVR", [i8], 8,
++                         (// Return value and argument registers.
++                          add R24, R25, R18, R19, R20, R21, R22, R23,
++                          // Scratch registers.
++                          R26, R27,
++                          // Callee saved registers.
++                          R28, R29, R17, R16, R15, R14, R13, R12, R11, R10,
++                          R9, R8, R7, R6, R5, R4, R3, R2, R0, R1)>;
++
++// 16-bit pair register class excluding Z register lo/hi, these are the only
++// registers that are always safe for STDWSPQr instructions
++def DREGSNOZ : RegisterClass<"AVR", [i16], 8,
++                          (// Return value and arguments.
++                           add R25R24, R19R18, R21R20, R23R22,
++                           // Scratch registers.
++                           R27R26,
++                           // Callee saved registers.
++                           R29R28, R17R16, R15R14, R13R12, R11R10, R9R8,
++                           R7R6, R5R4, R3R2, R1R0,
++                           // Pseudo regs for unaligned 16-bits
++                           R26R25, R24R23, R22R21, R20R19, R18R17, R16R15,
++                           R14R13, R12R11, R10R9)>;
++
+ // Register class used for the stack read pseudo instruction.
+ def GPRSP : RegisterClass<"AVR", [i16], 8, (add SP)>;
+ 
+diff --git a/llvm/lib/Target/AVR/AVRSubtarget.cpp b/llvm/lib/Target/AVR/AVRSubtarget.cpp
+index a119c4d6f..91e890673 100644
+--- a/llvm/lib/Target/AVR/AVRSubtarget.cpp
++++ b/llvm/lib/Target/AVR/AVRSubtarget.cpp
+@@ -29,7 +29,8 @@ namespace llvm {
+ AVRSubtarget::AVRSubtarget(const Triple &TT, const std::string &CPU,
+                            const std::string &FS, const AVRTargetMachine &TM)
+     : AVRGenSubtargetInfo(TT, CPU, /*TuneCPU*/ CPU, FS), InstrInfo(*this),
+-      TLInfo(TM, initializeSubtargetDependencies(CPU, FS, TM)) {
++      TLInfo(TM, initializeSubtargetDependencies(CPU, FS, TM)),
++      FrameLowering(*this) {
+   // Parse features string.
+   ParseSubtargetFeatures(CPU, /*TuneCPU*/ CPU, FS);
+ }
+diff --git a/llvm/lib/Target/AVR/AVRSubtarget.h b/llvm/lib/Target/AVR/AVRSubtarget.h
+index 17505ce1f..3525a8b6a 100644
+--- a/llvm/lib/Target/AVR/AVRSubtarget.h
++++ b/llvm/lib/Target/AVR/AVRSubtarget.h
+@@ -105,8 +105,8 @@ private:
+ #include "AVRGenSubtargetInfo.inc"
+ 
+   AVRInstrInfo InstrInfo;
+-  AVRFrameLowering FrameLowering;
+   AVRTargetLowering TLInfo;
++  AVRFrameLowering FrameLowering;
+   AVRSelectionDAGInfo TSInfo;
+ };
+ 
+diff --git a/llvm/lib/Target/AVR/MCTargetDesc/AVRAsmBackend.cpp b/llvm/lib/Target/AVR/MCTargetDesc/AVRAsmBackend.cpp
+index db09738bf..128cc0b57 100644
+--- a/llvm/lib/Target/AVR/MCTargetDesc/AVRAsmBackend.cpp
++++ b/llvm/lib/Target/AVR/MCTargetDesc/AVRAsmBackend.cpp
+@@ -514,19 +514,7 @@ bool AVRAsmBackend::forceRelocation(const MCFragment &F, const MCFixup &Fixup,
+     return false;
+ 
+   case AVR::fixup_7_pcrel:
+-  case AVR::fixup_13_pcrel: {
+-    uint64_t Offset = Target.getConstant();
+-    uint64_t Size = AVRAsmBackend::getFixupKindInfo(Fixup.getKind()).TargetSize;
+-
+-    // If the jump is too large to encode it, fall back to a relocation.
+-    //
+-    // Note that trying to actually link that relocation *would* fail, but the
+-    // hopes are that the module we're currently compiling won't be actually
+-    // linked to the final binary.
+-    return !adjust::adjustRelativeBranch(Size, Fixup, Offset,
+-                                         getContext().getSubtargetInfo());
+-  }
+-
++  case AVR::fixup_13_pcrel:
+   case AVR::fixup_call:
+     return true;
+   }

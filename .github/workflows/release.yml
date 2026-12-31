@@ -75,7 +75,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/llvm
-          key: llvm-${{ env.LLVM_VERSION }}-${{ matrix.arch }}-${{ hashFiles('packaging/ci/build-llvm.sh') }}
+          key: llvm-${{ env.LLVM_VERSION }}-${{ matrix.arch }}-${{ hashFiles('packaging/ci/build-llvm.sh', 'packaging/ci/llvm-patches/*') }}
 
       - name: Build LLVM
         if: steps.llvm-cache.outputs.cache-hit != 'true'
@@ -153,12 +153,14 @@ jobs:
           for tr in x86_64-pc-linux-gnu aarch64-linux-gnu thumbv7em-none-eabi \
                     armv7a-none-eabi aarch64-none-elf riscv32-unknown-elf \
                     riscv64-unknown-elf avr-unknown-unknown msp430-unknown-elf \
+                    xtensa-none-elf \
                     aarch64-linux-android29 x86_64-linux-android29 wasm32; do
             rm -f q.o q.ali
             PATH=$T/bin:$PATH GNAT_LLVM_PREFIX=$T llvm-gcc -c -O2 --target="$tr" q.adb
             test -s q.o
             echo "$tr: ok"
           done
+          GNAT_LLVM=$T/bin "$GITHUB_WORKSPACE/testsuite/embedded/run.sh"
 
       - name: Smoke test (wasm32 and native)
         run: |

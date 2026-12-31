@@ -330,9 +330,12 @@ package body GNATLLVM.Codegen is
            new String'(Add_Maybe_With_Comma (Features.all,
                                              "+" & Switch_Value (S, "-m")));
       elsif S = "-O" then
+            Size_Opt_Level := 0;
             Code_Opt_Level := 1;
             Code_Gen_Level := Code_Gen_Level_Less;
       elsif Starts_With (S, "-O") then
+         Size_Opt_Level := 0;
+
          case S (First + 2) is
             --  -Og ("optimize for debugging", used by Alire's development
             --  profile) is -O1, as in Clang.
@@ -782,6 +785,9 @@ package body GNATLLVM.Codegen is
       Is_Windows_Target := Is_Windows (Normalized_Target_Triple.all);
       Is_RISCV64_Target :=
         Starts_With (Normalized_Target_Triple.all, "riscv64");
+      Is_AVR_Target :=
+        Normalized_Target_Triple.all = "avr"
+          or else Starts_With (Normalized_Target_Triple.all, "avr-");
       Need_Unwind_Tables := not Suppress_Checks;
       Force_Frame_Pointers :=
         Needs_Frame_Pointers (Normalized_Target_Triple.all);
@@ -1026,7 +1032,7 @@ package body GNATLLVM.Codegen is
       --  Clang stores the ABI in the module for RISC-V only, so we do the same
       --  here.
 
-      if Is_RISCV64_Target then
+      if Starts_With (Normalized_Target_Triple.all, "riscv") then
          Add_Module_Flag
            (Module, Module_Flag_Behavior_Error, "target-abi", 10,
             MD_String_In_Context_2 (Get_Global_Context, ABI.all, ABI'Length));

@@ -97,7 +97,13 @@ extern "C" MDBuilder *Create_MDBuilder_In_Context(LLVMContext &Ctx) {
 }
 
 extern "C" MDNode *Create_TBAA_Root(MDBuilder *MDHelper) {
-  return MDHelper->createTBAARoot("Ada Root");
+  // The names of our type nodes contain a counter that starts at zero in each
+  // compilation, so the same name can stand for different types in different
+  // modules, and different names for the same type. Use a distinct root for
+  // each module: when modules are linked for LTO, LLVM then assumes that
+  // accesses from different modules may alias.
+
+  return MDHelper->createAnonymousTBAARoot();
 }
 
 extern "C" void Add_Cold_Attribute(Function *fn) {
@@ -239,7 +245,7 @@ extern "C" void Add_Non_Null_Attribute(Function *fn, unsigned idx) {
     fn->addParamAttr(idx, Attribute::NonNull);
 }
 
-extern "C" void Add_Ret_Non_Null_Attribute(Function *fn, unsigned idx) {
+extern "C" void Add_Ret_Non_Null_Attribute(Function *fn) {
   fn->addRetAttr(Attribute::NonNull);
 }
 
@@ -255,6 +261,10 @@ extern "C" void Add_Writeonly_Attribute(Function *fn, unsigned idx) {
 
 extern "C" void Add_Optimize_For_Size_Attribute(Function *fn) {
   fn->addFnAttr(Attribute::OptimizeForSize);
+}
+
+extern "C" void Add_Min_Size_Attribute(Function *fn) {
+  fn->addFnAttr(Attribute::MinSize);
 }
 
 extern "C" void Add_Opt_For_Fuzzing_Attribute(Function *fn) {
@@ -1434,6 +1444,147 @@ static void add_wasm_stack_check(Function &F) {
   Bld.CreateUnreachable();
 }
 
+/* Whether F has a call that needs so much of the stack for its arguments that
+   ARM doesn't reserve the space in the frame, but moves the stack pointer
+   around each call of the function.  The limits are 510 bytes for Thumb-1 and
+   2047 for the others; the size here is a rough one, so stay well below.  */
+
+static bool moves_stack_for_calls(const Function &F) {
+  Triple T(F.getParent()->getTargetTriple());
+  if (!T.isARM() && !T.isThumb())
+    return false;
+
+  const DataLayout &DL = F.getDataLayout();
+  for (const Instruction &I : instructions(F))
+    if (auto *C = dyn_cast<CallBase>(&I)) {
+      uint64_t Size = 0;
+      for (unsigned N = 0; N < C->arg_size(); N++) {
+        Type *Ty = C->isByValArgument(N) ? C->getParamByValType(N)
+                                         : C->getArgOperand(N)->getType();
+        if (Ty->isSized())
+          Size += alignTo(DL.getTypeAllocSize(Ty).getKnownMinValue(), 8);
+      }
+      if (Size >= 256)
+        return true;
+    }
+  return false;
+}
+
+/* If a function moves the stack pointer for the arguments of a call, because
+   it has an object of dynamic size or because there are many of them, it moves
+   it back behind the call.  If the call unwinds to a landing pad of the same
+   function, that second part is left out: every exception that is handled in a
+   loop makes the stack grow, and ARM even addresses its objects wrongly.  So
+   keep the stack pointer that belongs to each place of the function in a
+   variable, and load it at the landing pads.
+
+   The variable is volatile and in memory, not a value that is live at the
+   invokes: with exceptions from signal handlers, an instruction between two
+   invokes can lead to the landing pad too, and a register would have another
+   use there.  For the same reason, a stack pointer that the front end saved
+   for the end of a block or for a handler gets a variable.
+
+   This is done after the optimizer, which would otherwise move code between
+   the parts, and can add more such functions by inlining.  */
+
+static void restore_stack_at_landing_pads(Function &F) {
+  SmallVector<LandingPadInst *, 8> Pads;
+  SmallVector<Instruction *, 8> Moves;
+  SmallVector<IntrinsicInst *, 8> Saves, Restores;
+
+  for (Instruction &I : instructions(F)) {
+    if (auto *A = dyn_cast<AllocaInst>(&I)) {
+      if (!A->isStaticAlloca())
+        Moves.push_back(A);
+    } else if (auto *L = dyn_cast<LandingPadInst>(&I))
+      Pads.push_back(L);
+    else if (auto *II = dyn_cast<IntrinsicInst>(&I)) {
+      if (II->getIntrinsicID() == Intrinsic::stacksave)
+        Saves.push_back(II);
+      else if (II->getIntrinsicID() == Intrinsic::stackrestore)
+        Restores.push_back(II);
+    }
+  }
+  bool Dynamic = !Moves.empty();
+
+  /* Without objects of dynamic size, there's nothing to restore, but the code
+     generator would set up a frame pointer for it.  */
+
+  if (!Dynamic) {
+    for (IntrinsicInst *R : Restores)
+      if (auto *S = dyn_cast<IntrinsicInst>(R->getArgOperand(0)))
+        if (S->getIntrinsicID() == Intrinsic::stacksave)
+          R->eraseFromParent();
+    for (IntrinsicInst *S : Saves)
+      if (S->use_empty())
+        S->eraseFromParent();
+  }
+
+  if (Pads.empty() || (!Dynamic && !moves_stack_for_calls(F)))
+    return;
+
+  BasicBlock &Entry = F.getEntryBlock();
+  PointerType *PtrTy =
+      PointerType::get(F.getContext(), F.getDataLayout().getAllocaAddrSpace());
+  auto New_Variable = [&](const char *Name) {
+    return IRBuilder<>(&Entry, Entry.begin())
+        .CreateAlloca(PtrTy, nullptr, Name);
+  };
+  auto Next = [](Instruction *I) { return std::next(I->getIterator()); };
+
+  if (Dynamic)
+    for (IntrinsicInst *S : Saves) {
+      SmallVector<IntrinsicInst *, 4> Users;
+      for (User *U : S->users())
+        if (auto *R = dyn_cast<IntrinsicInst>(U))
+          if (R->getIntrinsicID() == Intrinsic::stackrestore)
+            Users.push_back(R);
+      if (Users.empty())
+        continue;
+
+      AllocaInst *Block_SP = New_Variable("block.stack");
+      IRBuilder<>(S->getParent(), Next(S)).CreateStore(S, Block_SP, true);
+      for (IntrinsicInst *R : Users)
+        R->setArgOperand(0, IRBuilder<>(R).CreateLoad(PtrTy, Block_SP, true));
+    }
+
+  AllocaInst *Current = New_Variable("current.stack");
+  auto Note = [&](BasicBlock *BB, BasicBlock::iterator Where) {
+    IRBuilder<> Bld(BB, Where);
+    Bld.CreateStore(Bld.CreateStackSave(), Current, true);
+  };
+
+  for (Instruction *A : Moves)
+    Note(A->getParent(), Next(A));
+  if (Dynamic)
+    for (IntrinsicInst *R : Restores)
+      Note(R->getParent(), Next(R));
+
+  /* At the entry behind the static objects, but before the first of dynamic
+     size, which has its own.  */
+
+  BasicBlock::iterator Start = Entry.begin();
+  while (auto *A = dyn_cast<AllocaInst>(&*Start)) {
+    if (!A->isStaticAlloca())
+      break;
+    ++Start;
+  }
+  Note(&Entry, Start);
+
+  for (LandingPadInst *Pad : Pads) {
+    BasicBlock *BB = Pad->getParent();
+    IRBuilder<> Bld(BB, BB->getFirstInsertionPt());
+    Bld.CreateStackRestore(Bld.CreateLoad(PtrTy, Current, true));
+  }
+
+  /* The variable must be addressed from the frame pointer, as the stack pointer
+     is still wrong when it's loaded.  An object of dynamic size has the same
+     effect.  */
+
+  if (!Dynamic)
+    F.addFnAttr("frame-pointer", "all");
+}
+
 static bool g_non_call_exceptions = false;
 
 /* Make the optimizer allow for exceptions that a signal handler raises from an
@@ -1491,11 +1642,13 @@ LLVM_Optimize_Module(Module *M, TargetMachine *TM, int CodeOptLevel,
                              : CodeOptLevel == 2 ? OptimizationLevel::O2
                              : CodeOptLevel == 3 ? OptimizationLevel::O3
                                                  : OptimizationLevel::O0);
-  // LLVM 23 removed the Os pipeline. For -Os, use the O2 pipeline with
-  // the optsize attribute.
+  // LLVM 23 removed the Os and Oz pipelines. For -Os and -Oz, use the O2
+  // pipeline with the optsize and minsize attributes.
 #if LLVM_VERSION_MAJOR < 23
   if (CodeOptLevel == 2 && SizeOptLevel == 1)
     Level = OptimizationLevel::Os;
+  else if (CodeOptLevel == 2 && SizeOptLevel == 2)
+    Level = OptimizationLevel::Oz;
 #endif
 
   PTO.LoopUnrolling = UnrollLoops;
@@ -1628,6 +1781,7 @@ LLVM_Optimize_Module(Module *M, TargetMachine *TM, int CodeOptLevel,
 
   for (Function &F : *M)
     if (!F.isDeclaration()) {
+      restore_stack_at_landing_pads(F);
       if (g_wasm_stack_check)
         add_wasm_stack_check(F);
       if (g_wasm_eh_enabled)
@@ -2113,6 +2267,8 @@ static StringRef getRISCVArch(const Triple &T, StringRef Arch, StringRef CPU,
 
   // If we still don't have an architecture, choose a default based on the
   // triple.
+  if (T.isRISCV32())
+    return (T.getOS() == Triple::UnknownOS) ? "rv32imac" : "rv32imafdc";
   return (T.getOS() == Triple::UnknownOS) ? "rv64imac" : "rv64imafdc";
 }
 
@@ -2228,6 +2384,7 @@ extern "C" char *Get_Features(const char *TargetTriple, const char *Arch,
     return strdup(join(Features, ",").c_str());
   }
 
+  case Triple::riscv32:
   case Triple::riscv64: {
     // This part is based on Clang's riscv::getRISCVTargetFeatures (see
     // clang/lib/Driver/ToolChains/Arch/RISCV.cpp).

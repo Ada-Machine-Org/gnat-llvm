@@ -242,14 +242,18 @@ package body Get_Targ is
          Float_Rep => IEEE_Binary,
          Precision => 32, Size => 32, Alignment => 32);
 
+      --  "double" is the 32-bit format too on some targets, such as AVR
+
       Double_Str (Double_Str'First .. Double_Str'First + 5) := "double";
       Call_Back
         (C_Name    => Double_Str,
-         Digs      => 15,
+         Digs      =>
+           (if Nat (Target_C_Types.Double_Size) = 32 then 6 else 15),
          Complex   => False,
          Count     => 0,
          Float_Rep => IEEE_Binary,
-         Precision => 64,
+         Precision =>
+           (if Nat (Target_C_Types.Double_Size) = 32 then 32 else 64),
          Size      => Integer (Target_C_Types.Double_Size),
          Alignment => Integer (Target_C_Types.Double_Alignment));
 
