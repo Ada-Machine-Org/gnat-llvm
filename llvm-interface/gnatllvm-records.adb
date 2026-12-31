@@ -42,11 +42,12 @@ package body GNATLLVM.Records is
    --  do, we substitute the expression that corresponds to the discriminant
    --  type. In most cases, but not all, the front end already does this
    --  substitution for us. However, we have to be sure that we don't use
-   --  the same entry more than once since this could cause infinite recursion.
+   --  an entry again while we evaluate the expression that it gave us since
+   --  this could cause infinite recursion.
 
    type SS_Entry is record
-      TE   : E_Record_Subtype_Id;
-      Used : Boolean;
+      TE     : E_Record_Subtype_Id;
+      In_Use : Boolean;
    end record;
 
    package Subtype_Stack is new Table.Table
@@ -356,14 +357,17 @@ package body GNATLLVM.Records is
 
       for J in reverse 1 .. Subtype_Stack.Last loop
          declare
-            SSE : SS_Entry renames Subtype_Stack.Table (J);
+            SSE : constant SS_Entry := Subtype_Stack.Table (J);
 
          begin
-            if Full_Base_Type (SSE.TE) = Rec_Type and then not SSE.Used then
-               SSE.Used := True;
-               return Emit_Convert_Value
-                 (Get_Discriminant_Constraint (SSE.TE, E),
-                  Default_GL_Type (TE));
+            if Full_Base_Type (SSE.TE) = Rec_Type and then not SSE.In_Use then
+               return V : GL_Value do
+                  Subtype_Stack.Table (J).In_Use := True;
+                  V := Emit_Convert_Value
+                    (Get_Discriminant_Constraint (SSE.TE, E),
+                     Default_GL_Type (TE));
+                  Subtype_Stack.Table (J).In_Use := False;
+               end return;
             end if;
          end;
       end loop;
