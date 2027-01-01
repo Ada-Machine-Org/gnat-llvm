@@ -26,7 +26,7 @@ env:
   #  ovenpasta's version that this one is based on (GCC 16.1.0; its last digit
   #  is their toolchain build), and our build of it: see "Versions" in
   #  packaging/alire/README.md
-  CRATE_VERSION: "16.1.7+am.1"
+  CRATE_VERSION: "16.1.7+am.2"
   LLVM_VERSION: "21.1.8"
   EMSDK_VERSION: "5.0.2"
   WASI_SDK: "34"
