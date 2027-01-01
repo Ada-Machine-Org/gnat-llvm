@@ -17,8 +17,8 @@ Projects use `for Target use "llvm";` and select a runtime with
 For Android, give gprbuild the runtime's android.cgpr with --config; see
 https://github.com/ovenpasta/gnat-llvm/blob/master/llvm-interface/BUILD-ANDROID.md
 """
-maintainers = ["Aldo Nicolas Bruno <ovenpasta@pizzahack.eu>"]
-maintainers-logins = ["ovenpasta"]
+maintainers = ["Ada Machine Developers <developers@ada-machine.org>"]
+maintainers-logins = ["Ada-Machine-Org", "ThyMYthOS"]
 licenses = "GPL-3.0-or-later AND GPL-3.0-or-later WITH GCC-exception-3.1 AND Apache-2.0"
 website = "https://github.com/ovenpasta/gnat-llvm"
 
