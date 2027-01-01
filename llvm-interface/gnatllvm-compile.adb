@@ -1111,6 +1111,26 @@ package body GNATLLVM.Compile is
               | N_External_Initializer =>
             pragma Assert (not For_LHS);
 
+            --  If the front end made this from a string constant in the
+            --  program memory, read that. A literal is in data memory.
+
+            if Nkind (N) = N_String_Literal
+              and then Is_AVR_Target
+              and then Is_Rewrite_Substitution (N)
+              and then Nkind (Original_Node (N)) in
+                         N_Identifier | N_Expanded_Name
+              and then Present (Entity (Original_Node (N)))
+              and then Is_In_Program_Memory (Entity (Original_Node (N)))
+              and then not Library_Level
+              and then not In_Static_Initializer
+            then
+               return Convert_Ref
+                 (Get (Emit_Entity (Entity (Original_Node (N)),
+                                    Prefer_LHS => True),
+                       Any_Reference),
+                  Full_GL_Type (N));
+            end if;
+
             return Emit_Literal (N);
 
          when N_And_Then | N_Or_Else =>

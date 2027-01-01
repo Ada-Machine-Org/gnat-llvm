@@ -730,6 +730,20 @@ package GNATLLVM.Wrapper is
 
    function Get_Target_Default_ABI (Triple, Arch, CPU : String) return String;
 
+   type Program_Memory_Result is
+     (PM_OK, PM_Written, PM_Not_Read, PM_Unsupported)
+     with Convention => C;
+
+   function Move_Global_To_Program_Memory
+     (V : Value_T; TM : Target_Machine_T; Func : out Value_T)
+     return Program_Memory_Result
+     with Import, Convention => C,
+          External_Name => "Move_Global_To_Program_Memory";
+   --  Replace V, a global variable, by one in the address space of the
+   --  program memory of an AVR, and make the instructions that read V read
+   --  that. If V has other uses, change nothing and set Func to the function
+   --  that contains one, or null if it's the initial value of a global.
+
    function Get_Default_Address_Space
      (Layout : Target_Data_T) return unsigned
      with Import, Convention => C,

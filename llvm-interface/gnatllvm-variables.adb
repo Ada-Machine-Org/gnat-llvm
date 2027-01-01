@@ -2346,7 +2346,9 @@ package body GNATLLVM.Variables is
               and then not Nonnative and then not Has_Addr
             then
                if No (Value) then
+                  In_Static_Initializer := True;
                   Value := Emit_Convert_Value (Expr, GT);
+                  In_Static_Initializer := False;
                end if;
 
                if Type_Needs_Bounds (GT) then
@@ -2845,8 +2847,15 @@ package body GNATLLVM.Variables is
             --  need an LValue, but if it's part of Standard, we have to
             --  use it even then.
 
+            --  Nor do we use the value of an array or a record in the program
+            --  memory: that would make a copy in data memory. But it's needed
+            --  for the initial value of another global.
+
             if Present (Expr) and then Is_No_Elab_Needed (Expr)
               and then (not Prefer_LHS or else Sloc (E) <= Standard_Location)
+              and then (Library_Level or else In_Static_Initializer
+                          or else Is_Elementary_Type (GT)
+                          or else not Is_In_Program_Memory (Full_E))
             then
                --  If this entity is of an unconstrained record type, we
                --  want to use the type of the defining constant.

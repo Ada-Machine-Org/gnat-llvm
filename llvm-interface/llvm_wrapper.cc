@@ -38,6 +38,10 @@
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
+#include "llvm/IR/PatternMatch.h"
+#include "llvm/IR/ReplaceConstant.h"
+#include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
 #if LLVM_VERSION_MAJOR < 22
@@ -67,6 +71,7 @@
 #include "llvm/Transforms/Scalar/LoopRotation.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Local.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Transforms/Utils/SSAUpdater.h"
 
 #include "clang/Basic/Diagnostic.h"
@@ -1614,6 +1619,194 @@ static void restore_stack_at_landing_pads(Function &F) {
     F.addFnAttr("frame-pointer", "all");
 }
 
+/* Constants in the program memory of an AVR.  It's an address space of its own,
+   which LLVM reads with LPM.  GNAT LLVM's pointers are all for data memory, so
+   we change the address space once the module is complete.  */
+
+enum Program_Memory_Result { PM_OK, PM_Written, PM_Not_Read, PM_Unsupported };
+
+static const unsigned AVR_Program_Memory = 1;
+
+/* See if all that's done with V, a pointer to the program memory, is to read
+   it, or to take its address as an integer.  If not, set User_Found.  */
+
+static Program_Memory_Result Check_Program_Memory_Uses(Value *V,
+                                                       User *&User_Found) {
+  for (User *U : V->users()) {
+    Program_Memory_Result Result = PM_Not_Read;
+    User_Found = U;
+
+    if (isa<LoadInst>(U))
+      Result = PM_OK;
+    else if (auto *S = dyn_cast<StoreInst>(U))
+      Result = S->getPointerOperand() == V ? PM_Written : PM_Not_Read;
+    else if (auto *MT = dyn_cast<MemTransferInst>(U))
+      Result = MT->getRawDest() == V ? PM_Written : PM_OK;
+    else if (isa<MemSetInst>(U))
+      Result = PM_Written;
+    else if (isa<GEPOperator>(U) || isa<BitCastOperator>(U))
+      Result = Check_Program_Memory_Uses(U, User_Found);
+    else if (isa<PtrToIntOperator>(U)) {
+      /* The address is fine, but an object can have it in an address clause.  */
+      Result = PM_OK;
+      for (User *UU : U->users())
+        if (Operator::getOpcode(UU) == Instruction::IntToPtr) {
+          Result = Check_Program_Memory_Uses(UU, User_Found);
+          if (Result != PM_OK)
+            break;
+        }
+    }
+
+    if (Result != PM_OK)
+      return Result;
+  }
+
+  return PM_OK;
+}
+
+/* Make loops of the copies from the program memory.  LLVM would call memcpy,
+   which reads the data memory.  This must be done after the optimization, as
+   that makes an llvm.memcpy of a loop that copies.  */
+
+static void Expand_Program_Memory_Copies(Module &M) {
+  SmallVector<MemTransferInst *, 8> Copies;
+
+  for (Function &F : M)
+    for (Instruction &I : instructions(F))
+      if (auto *MT = dyn_cast<MemTransferInst>(&I))
+        if (MT->getSourceAddressSpace() == AVR_Program_Memory)
+          Copies.push_back(MT);
+
+  for (MemTransferInst *MT : Copies) {
+    Value *Len = MT->getLength();
+    Value *Src = MT->getRawSource();
+    Value *Dest = MT->getRawDest();
+    bool Is_Volatile = MT->isVolatile();
+    Instruction *Before = MT;
+
+    if (!isa<ConstantInt>(Len))
+      Before = SplitBlockAndInsertIfThen(IRBuilder<>(MT).CreateIsNotNull(Len),
+                                         MT->getIterator(), false);
+
+    if (!PatternMatch::match(Len, PatternMatch::m_Zero())) {
+      auto [Body, Index] =
+          SplitBlockAndInsertSimpleForLoop(Len, Before->getIterator());
+      IRBuilder<> Bld(Body);
+      Type *Byte = Bld.getInt8Ty();
+      Value *From = Bld.CreateInBoundsGEP(Byte, Src, Index);
+      Value *To = Bld.CreateInBoundsGEP(Byte, Dest, Index);
+      Value *V = Bld.CreateAlignedLoad(Byte, From, Align(1), Is_Volatile);
+      Bld.CreateAlignedStore(V, To, Align(1), Is_Volatile);
+    }
+
+    MT->eraseFromParent();
+  }
+}
+
+/* Make the users of Old, for which Check_Program_Memory_Uses returned PM_OK,
+   use New, which is the same address, but in the program memory.  */
+
+static void Replace_Program_Memory_Uses(Value *Old, Value *New) {
+  SmallVector<User *, 8> Users(Old->users());
+
+  for (User *U : Users) {
+    /* Only the initial values of globals still have constant expressions */
+    if (!isa<Instruction>(U))
+      continue;
+
+    auto *I = cast<Instruction>(U);
+
+    if (isa<LoadInst>(I))
+      I->setOperand(0, New);
+    else if (auto *MT = dyn_cast<MemTransferInst>(I)) {
+      /* The two can't overlap, so this is also right for a memmove.  */
+      IRBuilder<>(MT).CreateMemCpy(MT->getRawDest(), MT->getDestAlign(), New,
+                                   MT->getSourceAlign(), MT->getLength(),
+                                   MT->isVolatile());
+      MT->eraseFromParent();
+    } else if (auto *GEP = dyn_cast<GetElementPtrInst>(I)) {
+      SmallVector<Value *, 4> Indices(GEP->indices());
+      auto *New_GEP =
+          GetElementPtrInst::Create(GEP->getSourceElementType(), New, Indices,
+                                    GEP->getName(), GEP->getIterator());
+      New_GEP->setNoWrapFlags(GEP->getNoWrapFlags());
+      New_GEP->setDebugLoc(GEP->getDebugLoc());
+      Replace_Program_Memory_Uses(GEP, New_GEP);
+      GEP->eraseFromParent();
+    } else if (isa<BitCastInst>(I)) {
+      Replace_Program_Memory_Uses(I, New);
+      I->eraseFromParent();
+    } else {
+      SmallVector<User *, 4> Int_Users(I->users());
+
+      I->setOperand(0, New);
+      for (User *UU : Int_Users)
+        if (auto *ITP = dyn_cast<IntToPtrInst>(UU)) {
+          IRBuilder<> Bld(ITP);
+          Replace_Program_Memory_Uses(
+              ITP, Bld.CreateIntToPtr(I, New->getType()));
+          ITP->eraseFromParent();
+        }
+    }
+  }
+}
+
+extern "C" Program_Memory_Result
+Move_Global_To_Program_Memory(GlobalVariable *GV, TargetMachine *TM,
+                              Function **Func) {
+  User *U = nullptr;
+  *Func = nullptr;
+
+  if (!TM->getMCSubtargetInfo()->checkFeatures("+lpm"))
+    return PM_Unsupported;
+
+  /* So that all uses in functions are instructions */
+  convertUsersOfConstantsToInstructions({GV});
+  GV->removeDeadConstantUsers();
+
+  Program_Memory_Result Result = Check_Program_Memory_Uses(GV, U);
+
+  if (Result != PM_OK) {
+    if (auto *I = dyn_cast<Instruction>(U))
+      *Func = I->getFunction();
+    return Result;
+  }
+
+  auto *New = new GlobalVariable(
+      *GV->getParent(), GV->getValueType(), true, GV->getLinkage(),
+      GV->hasInitializer() ? GV->getInitializer() : nullptr, "", GV,
+      GV->getThreadLocalMode(), AVR_Program_Memory,
+      GV->isExternallyInitialized());
+
+  New->takeName(GV);
+  New->copyAttributesFrom(GV);
+  New->copyMetadata(GV, 0);
+  Replace_Program_Memory_Uses(GV, New);
+  GV->removeDeadConstantUsers();
+
+  /* What's left is the address in the initial value of a global.  There, LLVM
+     takes each address in the program memory for that of a function and gives
+     the number of the word.  So use another symbol for the same address, which
+     looks like one in data memory.  */
+
+  if (!GV->use_empty()) {
+    Module &M = *New->getParent();
+    std::string Name = (New->getName() + ".address").str();
+    auto *Address =
+        new GlobalVariable(M, New->getValueType(), true,
+                           GlobalValue::ExternalLinkage, nullptr, Name);
+
+    Address->setDSOLocal(true);
+    M.appendModuleInlineAsm(
+        ("\t.set\t\"" + Name + "\", \"" + New->getName() + "\"").str());
+    appendToCompilerUsed(M, {New});
+    GV->replaceAllUsesWith(Address);
+  }
+
+  GV->eraseFromParent();
+  return PM_OK;
+}
+
 static bool g_non_call_exceptions = false;
 
 /* Make the optimizer allow for exceptions that a signal handler raises from an
@@ -1807,6 +2000,9 @@ LLVM_Optimize_Module(Module *M, TargetMachine *TM, int CodeOptLevel,
         add_wasm_stack_check_point(F);
 
   MPM.run(*M, MAM);
+
+  if (TargetTriple.getArch() == Triple::avr)
+    Expand_Program_Memory_Copies(*M);
 
   for (Function &F : *M)
     if (!F.isDeclaration()) {

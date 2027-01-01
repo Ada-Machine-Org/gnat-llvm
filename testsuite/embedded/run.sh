@@ -5,11 +5,13 @@
 #    - Long_Float has the attributes of the type that it is
 #    - only the allocation of what can be huge has a check of the size
 #    - a tagged type inside a subprogram, for AVR
+#    - constants in the program memory of an AVR are read from there, and uses
+#      that can't do that are errors
 #    - a task with a stack whose size is computed from a discriminant
 #
 #  Environment:
 #    GNAT_LLVM     directory with llvm-gcc (default: ../../llvm-interface/bin)
-#    BB_RUNTIMES   checkout of bb-runtimes, for the last two (default:
+#    BB_RUNTIMES   checkout of bb-runtimes, for the last three (default:
 #                  ../../llvm-interface/bb-runtimes)
 #
 #  Exit status: 0 if every check passed
@@ -107,17 +109,39 @@ for target in "avr-unknown-unknown -mcpu=atmega2560" \
   result $? "size check $target"
 done
 
-#  The last two need a runtime library, of which the specs are enough
+#  The last three need a runtime library, of which the specs are enough
 bb=$(cd "${BB_RUNTIMES:-$here/../../llvm-interface/bb-runtimes}" && pwd) ||
   exit 1
 rts=$bb/gnat_rts_sources/include/rts-sources
 
 mkdir avr
 cp "$bb/src/system/system-xi-avr.ads" avr/system.ads
-"$bin/llvm-gcc" --target=avr -mcpu=atmega328p -c -nostdinc -Iavr \
-   -I"$rts/light" -I"$rts/gnat/parameters/light-small" -I"$rts/common" \
-   "$here/local_tagged.adb"
+avr=(--target=avr -mcpu=atmega328p -nostdinc -Iavr -I"$here" -I"$rts/light"
+     -I"$rts/gnat/parameters/light-small" -I"$rts/common")
+"$bin/llvm-gcc" "${avr[@]}" -c "$here/local_tagged.adb"
 result $? "local tagged type on AVR"
+
+#  Every function reads with lpm, or calls nothing that would read the data
+#  memory instead. In the table of addresses, pm() would be those of words.
+for opt in -O0 -O2 -Os; do
+  "$bin/llvm-gcc" "${avr[@]}" $opt -gnatp -S "$here/program_memory.adb" \
+     -o program_memory.s &&
+  awk '/^program_memory__[a-z_]*:/ { name = $1 }
+       /^\.Lfunc_end/ { name = "" }
+       name && $1 == "lpm" && !(name in read) { read[name]; n++ }
+       $1 ~ /call$/ || /pm\(/ || /\.rodata|\.data\.rel/ { print; bad = 1 }
+       END { if (n != 8) { print n + 0 " functions use lpm"; bad = 1 }
+             exit bad }' program_memory.s
+  result $? "constants in program memory $opt"
+done
+
+for use in PARAMETER STRING; do
+  sed -E "/--  (PARAMETER|STRING)\$/{ /--  $use\$/!d; }" \
+    "$here/program_memory_uses.adb" > program_memory_uses.adb
+  ! "$bin/llvm-gcc" "${avr[@]}" -c program_memory_uses.adb > uses.log 2>&1 &&
+    grep -q 'error: constant in program memory can only be read' uses.log
+  result $? "error for a constant in program memory as $use"
+done
 
 #  S1, S2, B and Q are allocated in this order, with stacks of 4096, 8192,
 #  2048 (and 4096 for the secondary stack) and 16384 bytes.

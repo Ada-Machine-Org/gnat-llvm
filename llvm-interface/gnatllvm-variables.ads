@@ -19,6 +19,9 @@ with GNATLLVM.GLValue; use GNATLLVM.GLValue;
 
 package GNATLLVM.Variables is
 
+   In_Static_Initializer : Boolean := False;
+   --  True while we make the initial value of a global, which must be constant
+
    type Interface_Names_Id  is new Nat;
    type Global_Dup_Id       is new Nat;
    type Global_Dup_Value_Id is new Nat;

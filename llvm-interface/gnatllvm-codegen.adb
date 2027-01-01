@@ -1095,6 +1095,10 @@ package body GNATLLVM.Codegen is
       Install_Asm_Diagnostic_Handler
         (Get_Global_Context, Asm_Diagnostic'Address);
 
+      if not Decls_Only then
+         Move_To_Program_Memory;
+      end if;
+
       --  We always want to write IR, even if there were errors.
       --  First verify the translation unless we're just processing
       --  for decls.

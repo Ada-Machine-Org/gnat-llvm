@@ -23,6 +23,7 @@ with Set_Targ; use Set_Targ;
 with Sinput;   use Sinput;
 with Stand;    use Stand;
 with Stringt;  use Stringt;
+with Table;
 
 with GNATLLVM.Codegen;           use GNATLLVM.Codegen;
 with GNATLLVM.GLType;            use GNATLLVM.GLType;
@@ -33,6 +34,24 @@ package body GNATLLVM.Utils is
 
    procedure Dump_New_Line;
    --  Write an EOL to the standard output file
+
+   function Linker_Section_String (E : Entity_Id) return String
+     with Pre => Present (E) and then Present (Linker_Section_Pragma (E));
+   --  Return the name of the section that E's Linker_Section gives
+
+   type PM_Object is record
+      E : Entity_Id;
+      V : Value_T;
+   end record;
+
+   package Program_Memory_Objects is new Table.Table
+     (Table_Component_Type => PM_Object,
+      Table_Index_Type     => Nat,
+      Table_Low_Bound      => 1,
+      Table_Initial        => 10,
+      Table_Increment      => 100,
+      Table_Name           => "Program_Memory_Objects");
+   --  The objects for which Is_In_Program_Memory is True, and their globals
 
    Last_Unique_Id : Unique_Id := Unique_Id_Low_Bound;
 
@@ -611,6 +630,97 @@ package body GNATLLVM.Utils is
       end case;
    end Is_Layout_Identical;
 
+   --------------------------
+   -- Linker_Section_String --
+   --------------------------
+
+   function Linker_Section_String (E : Entity_Id) return String is
+      P    : constant Opt_N_Pragma_Id := Linker_Section_Pragma (E);
+      List : constant List_Id         := Pragma_Argument_Associations (P);
+      Str  : constant N_Subexpr_Id    := Expression (Last (List));
+      S_Id : constant String_Id       := Strval (Expr_Value_S (Str));
+
+   begin
+      return S : String (1 .. Integer (String_Length (S_Id))) do
+         for J in S'Range loop
+            S (J) := Get_Character (Get_String_Char (S_Id, Nat (J)));
+         end loop;
+      end return;
+   end Linker_Section_String;
+
+   --------------------------
+   -- Is_In_Program_Memory --
+   --------------------------
+
+   function Is_In_Program_Memory (E : Entity_Id) return Boolean is
+   begin
+      if not Is_AVR_Target or else Ekind (E) not in E_Constant | E_Variable
+        or else No (Linker_Section_Pragma (E))
+      then
+         return False;
+      end if;
+
+      declare
+         S : constant String := Linker_Section_String (E);
+
+      begin
+         return S = ".progmem" or else Starts_With (S, ".progmem.");
+      end;
+   end Is_In_Program_Memory;
+
+   ----------------------------
+   -- Move_To_Program_Memory --
+   ----------------------------
+
+   procedure Move_To_Program_Memory is
+   begin
+      for J in 1 .. Program_Memory_Objects.Last loop
+         declare
+            PMO  : PM_Object renames Program_Memory_Objects.Table (J);
+            Func : Value_T;
+
+         begin
+            if Ekind (PMO.E) /= E_Constant then
+               Error_Msg_N ("object in program memory must be a constant",
+                            PMO.E);
+            else
+               case Move_Global_To_Program_Memory
+                      (PMO.V, Target_Machine, Func)
+               is
+                  when PM_OK =>
+                     null;
+
+                  when PM_Written =>
+                     Error_Msg_N
+                       ("constant in program memory must have a static value",
+                        PMO.E);
+
+                  when PM_Not_Read =>
+                     Error_Msg_N
+                       ("constant in program memory can only be read " &
+                        "directly or copied", PMO.E);
+
+                     if Present (Func) then
+                        Error_Msg_N
+                          ("\but `" & Get_Value_Name (Func) &
+                           "` passes it as a parameter or uses an access " &
+                           "value", PMO.E);
+                     else
+                        Error_Msg_N
+                          ("\but another object has an access value for it",
+                           PMO.E);
+                     end if;
+
+                  when PM_Unsupported =>
+                     Error_Msg_N
+                       ("this processor has no instruction to read the " &
+                        "program memory", PMO.E);
+               end case;
+            end if;
+         end;
+      end loop;
+   end Move_To_Program_Memory;
+
    ------------------------
    -- Set_Linker_Section --
    ------------------------
@@ -621,21 +731,11 @@ package body GNATLLVM.Utils is
 
       if Ekind (E) /= E_Exception and then Present (Linker_Section_Pragma (E))
       then
-         declare
-            P     : constant Opt_N_Pragma_Id := Linker_Section_Pragma (E);
-            List  : constant List_Id         :=
-              Pragma_Argument_Associations (P);
-            Str   : constant N_Subexpr_Id    := Expression (Last (List));
-            S_Id  : constant String_Id       := Strval (Expr_Value_S (Str));
-            S     : String (1 .. Integer (String_Length (S_Id)));
+         Set_Section (V, Linker_Section_String (E));
 
-         begin
-            for J in S'Range loop
-               S (J) := Get_Character (Get_String_Char (S_Id, Nat (J)));
-            end loop;
-
-            Set_Section (V, S);
-         end;
+         if Is_In_Program_Memory (E) and then Is_A_Global_Variable (V) then
+            Program_Memory_Objects.Append ((E, +V));
+         end if;
       end if;
    end Set_Linker_Section;
 

@@ -68,6 +68,17 @@ package GNATLLVM.Utils is
    --  Return True if N is an expression that represents a variable or
    --  something else that can be used in an LHS context.
 
+   function Is_In_Program_Memory (E : Entity_Id) return Boolean
+     with Pre => Present (E);
+   --  True if E is an object that a Linker_Section puts into the program
+   --  memory of an AVR: the section .progmem, or one whose name starts with
+   --  ".progmem.". Such an object can't be read like one in data memory.
+
+   procedure Move_To_Program_Memory;
+   --  For the objects for which Is_In_Program_Memory is True, make what reads
+   --  them read the program memory. Give an error for other uses. To be called
+   --  once all code is emitted, but before it's optimized.
+
    procedure Set_Linker_Section (V : GL_Value; E : Entity_Id)
      with Pre => Present (V) and then Present (E);
    --  Add a linker section to V if one is specified for E

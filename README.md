@@ -288,6 +288,31 @@ for example, don't need a signal. Known differences from GCC:
 As in GCC, a handler may not see the assignments that the subprogram with the
 error made before it (RM 11.6).
 
+Constants in the program memory of an AVR
+-----------------------------------------
+
+Most AVRs can't read their flash like data memory, so constants use RAM there.
+An array, record or string that is a library-level constant with a static value
+can stay in the flash:
+
+    Table : constant Words := (3, 5, 7, 11)
+      with Linker_Section => ".progmem.data";
+
+`Table (I)`, loops over it and copies such as `S : String := Text;` then read
+the flash, with `LPM`. This holds for the section `.progmem` and those whose
+names start with `.progmem.`, which the linker script must put into the first
+64 KB of the flash.
+
+What would read the data memory instead is an error: to pass the constant as a
+parameter by reference, or to use an access value for it. Copy it to a variable
+for that. Its `'Address` is that in the flash, for a routine that uses `LPM`
+itself; a variable that gets this address by another way than directly in its
+address clause still reads the data memory. A string literal is always in data
+memory.
+
+This isn't needed for AVRs that show their flash in the data space, such as
+the tinyAVR 0 and megaAVR 0 series, if the linker script uses that.
+
 Link-time optimization
 ----------------------
 
